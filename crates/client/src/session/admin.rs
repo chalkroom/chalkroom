@@ -126,6 +126,7 @@ impl RoomSession {
                 let carry = SessionCarry {
                     identity: s.inner.identity.clone(),
                     shared_files: s.shared_files(),
+                    shared_folders: s.shared_folders(),
                     first_seen: s.inner.succession.borrow().seen.clone(),
                     forwarders,
                 };

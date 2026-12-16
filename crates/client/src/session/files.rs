@@ -228,6 +228,7 @@ impl RoomSession {
             mime_type,
             caption,
             media,
+            folder: None,
         };
         self.inner.files.outgoing.borrow_mut().insert(file_id.clone(), file);
         self.publish(body).map(|_| file_id).ok_or_else(|| "Failed to sign file offer".into())
@@ -235,6 +236,9 @@ impl RoomSession {
 
     /// Stop offering a file to everyone, including transfers in progress.
     pub fn withdraw_file(&self, file_id: &str) {
+        if self.withdraw_folder(file_id) {
+            return;
+        }
         let files = &self.inner.files;
         if files.outgoing.borrow_mut().remove(file_id).is_none() {
             return;
@@ -246,6 +250,45 @@ impl RoomSession {
             to: None,
             file_id: file_id.to_string(),
         });
+    }
+
+    /// Offer `file` under `file_id` without a card (a file listed in a folder we share).
+    pub(super) fn serve_file(&self, file_id: &str, file: web_sys::File) {
+        self.inner.files.outgoing.borrow_mut().insert(file_id.to_string(), file);
+    }
+
+    /// Stop offering these files, uploads in progress included, without telling the room
+    /// (files of a folder: the folder's withdrawal does).
+    pub(super) fn stop_serving(&self, file_ids: &[String]) {
+        let files = &self.inner.files;
+        let mut started = Vec::new();
+        for file_id in file_ids {
+            if files.outgoing.borrow_mut().remove(file_id).is_some() {
+                files.withdrawn.borrow_mut().insert(file_id.clone());
+                started.extend(files.queue.borrow_mut().remove_file(file_id));
+            }
+        }
+        self.after_queue_change(started);
+    }
+
+    /// Who offered card `file_id`, and its name.
+    pub(super) fn offer_author_and_name(&self, file_id: &str) -> Option<(String, String)> {
+        self.inner.files.offers.borrow().get(file_id).map(|o| (o.author.clone(), o.name.clone()))
+    }
+
+    /// A file `author` listed in their folder can be pulled from them under `file_id`.
+    /// `false`: that id already stands for something else.
+    pub(super) fn offer_folder_file(&self, author: &str, file_id: &str, name: &str, size: u64) -> bool {
+        let mut offers = self.inner.files.offers.borrow_mut();
+        // Never an id that already stands for a card, for another member's file or for
+        // one of ours.
+        let taken = offers.get(file_id).is_some_and(|o| o.author != author || !self.is_folder_file(file_id));
+        if taken || self.inner.files.outgoing.borrow().contains_key(file_id) {
+            return false;
+        }
+        let mime_type = mime_from_name(name).unwrap_or_default().to_string();
+        offers.insert(file_id.to_string(), Offer { author: author.to_string(), name: name.to_string(), size, mime_type });
+        true
     }
 
     fn on_file_request(&self, requester: &str, file_id: &str, from_chunk: u32) {
@@ -486,7 +529,8 @@ impl RoomSession {
 
     fn refresh_sharing_card(&self, file_id: &str) {
         let files = &self.inner.files;
-        if !files.outgoing.borrow().contains_key(file_id) {
+        // Files of a folder have no card of their own.
+        if !files.outgoing.borrow().contains_key(file_id) || self.is_folder_file(file_id) {
             return;
         }
         let (active, waiting) = files.queue.borrow().counts(file_id);
@@ -630,7 +674,7 @@ impl RoomSession {
         self.abort_download(file_id, FileTransferStatus::Cancelled);
     }
 
-    fn abort_download(&self, file_id: &str, status: FileTransferStatus) {
+    pub(super) fn abort_download(&self, file_id: &str, status: FileTransferStatus) {
         if let Some(download) = self.inner.files.downloads.borrow_mut().remove(file_id) {
             if let Some(writable) = download.writable {
                 wasm_bindgen_futures::spawn_local(async move {
@@ -822,7 +866,7 @@ impl RoomSession {
     /// Register a file card (once) and build its row. `live`: posted just now; otherwise it
     /// comes from history and offers Download only while its author is in the room.
     pub(super) fn file_card_row(&self, envelope: &RoomEnvelope, withdrawn: bool, live: bool) -> Option<ChatMessageUi> {
-        let RoomBody::FileOffer { file_id, name, size, mime_type, caption, media } = &envelope.body else {
+        let RoomBody::FileOffer { file_id, name, size, mime_type, caption, media, folder } = &envelope.body else {
             return None;
         };
         if self.inner.files.offers.borrow().contains_key(file_id) {
@@ -869,6 +913,7 @@ impl RoomSession {
                 size: *size,
                 mime_type: mime_type.clone(),
                 media: media.clone(),
+                folder: *folder,
                 status,
             }),
             ..Default::default()
@@ -919,6 +964,7 @@ impl RoomSession {
                 let by_author = self.inner.files.offers.borrow().get(file_id).is_some_and(|o| o.author == author);
                 if by_author {
                     self.abort_download(file_id, FileTransferStatus::Withdrawn);
+                    self.on_folder_withdrawn(file_id);
                 }
             }
             RoomBody::FileCancel { to: Some(_), file_id } => {
@@ -1016,6 +1062,7 @@ impl RoomSession {
     /// `author` is no longer in the room (left, or away past the grace): their pending
     /// offers can no longer be downloaded, and downloads paused waiting for them end.
     pub(super) fn on_file_author_gone(&self, author: &str) {
+        self.on_folder_author_gone(author);
         let waiting: Vec<String> = self
             .inner
             .files
@@ -1053,19 +1100,22 @@ impl RoomSession {
     }
 
     pub(super) fn set_file_status(&self, file_id: &str, status: FileTransferStatus) {
+        // A file listed in a folder: its status shows in the folder browser.
+        if self.is_folder_file(file_id) {
+            self.inner.signals.folder_status.update(|statuses| {
+                let current = statuses.get(file_id).cloned().unwrap_or(FileTransferStatus::Offered);
+                if let Some(next) = next_status(&current, status) {
+                    statuses.insert(file_id.to_string(), next);
+                }
+            });
+            return;
+        }
         self.inner.signals.messages.update(|msgs| {
             if let Some(msg) = msgs.iter_mut().find(|m| m.id == file_id) {
                 if let Some(file) = msg.file.as_mut() {
                     use FileTransferStatus::*;
-                    let next = match (&file.status, status) {
-                        // A finished transfer stays finished: a withdrawal only means it
-                        // can't be downloaded again, and a new download starts over.
-                        (Completed { summary, .. }, Withdrawn) => Completed { summary: *summary, withdrawn: true },
-                        (ReadyToSave { summary, .. }, Withdrawn) => ReadyToSave { summary: *summary, withdrawn: true },
-                        (Completed { .. }, status @ Downloading { .. }) => status,
-                        (Completed { .. } | ReadyToSave { .. }, status @ Sharing { .. }) => status,
-                        (Completed { .. } | ReadyToSave { .. }, _) => return,
-                        (_, status) => status,
+                    let Some(next) = next_status(&file.status, status) else {
+                        return;
                     };
                     // New numbers for the same state don't rebuild the card (its buttons would
                     // be replaced under the pointer several times a second); the card reads them.
@@ -1081,6 +1131,21 @@ impl RoomSession {
             }
         });
     }
+}
+
+/// What a card showing `current` shows after `status` is reported; `None`: no change.
+fn next_status(current: &FileTransferStatus, status: FileTransferStatus) -> Option<FileTransferStatus> {
+    use FileTransferStatus::*;
+    Some(match (current, status) {
+        // A finished transfer stays finished: a withdrawal only means it
+        // can't be downloaded again, and a new download starts over.
+        (Completed { summary, .. }, Withdrawn) => Completed { summary: *summary, withdrawn: true },
+        (ReadyToSave { summary, .. }, Withdrawn) => ReadyToSave { summary: *summary, withdrawn: true },
+        (Completed { .. }, status @ Downloading { .. }) => status,
+        (Completed { .. } | ReadyToSave { .. }, status @ Sharing { .. }) => status,
+        (Completed { .. } | ReadyToSave { .. }, _) => return None,
+        (_, status) => status,
+    })
 }
 
 async fn try_open_save_stream(suggested_name: &str) -> Option<JsValue> {

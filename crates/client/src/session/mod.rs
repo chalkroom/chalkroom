@@ -7,6 +7,7 @@ mod control;
 mod extras;
 mod file_links;
 mod files;
+mod folders;
 mod history;
 mod lounge;
 mod quality;
@@ -27,6 +28,7 @@ use crate::state::{
 use control::Control;
 use file_links::FileLinks;
 use files::Files;
+use folders::Folders;
 use lounge::{Lounge, VoiceInfo};
 use leptos::prelude::*;
 use protocol::chat_log::ChatLog;
@@ -118,6 +120,9 @@ pub struct SessionSignals {
     pub history_loading: WriteSignal<bool>,
     /// Media loaded for viewing in the chat (`held_media`). App level, so a rekey keeps it.
     pub held_media: RwSignal<crate::held_media::HeldMedia>,
+    /// The shared folder being browsed, and the status of each of its files we pulled.
+    pub folder_view: RwSignal<Option<crate::state::FolderView>>,
+    pub folder_status: RwSignal<HashMap<String, crate::state::FileTransferStatus>>,
 }
 
 #[derive(Clone)]
@@ -186,6 +191,7 @@ struct Inner {
     closed: Cell<bool>,
     lounge: Lounge,
     files: Files,
+    folders: Folders,
     file_links: FileLinks,
     /// The room's chat log, shared with the next session after a rekey.
     log: Rc<RefCell<ChatLog>>,
@@ -235,12 +241,16 @@ impl RoomSession {
         host_ice: Option<js_sys::Array>,
         hide_mine: bool,
     ) -> Result<Self, String> {
+        // A folder browser belongs to the session it was opened in.
+        signals.folder_view.set(None);
+        signals.folder_status.update(|statuses| statuses.clear());
         let params = RoomParams::from_fragment(&current_fragment());
         let migrated = carry.is_some();
-        let (identity, shared_files, first_seen, forwarders) = match carry {
-            Some(carry) => (carry.identity, carry.shared_files, carry.first_seen, carry.forwarders),
+        let (identity, shared_files, shared_folders, first_seen, forwarders) = match carry {
+            Some(carry) => (carry.identity, carry.shared_files, carry.shared_folders, carry.first_seen, carry.forwarders),
             None => (
                 Rc::new(NostrBurnerKey::generate().map_err(|e| e.to_string())?),
+                HashMap::new(),
                 HashMap::new(),
                 Default::default(),
                 Vec::new(),
@@ -310,6 +320,7 @@ impl RoomSession {
                 closed: Cell::new(false),
                 lounge: Lounge::default(),
                 files: Files::default(),
+                folders: Folders::default(),
                 file_links: FileLinks::default(),
                 log: signals.chat_log.get_value(),
                 sync: sync::SyncState::default(),
@@ -336,6 +347,7 @@ impl RoomSession {
         };
         if migrated {
             session.push_notice(Notice::Rekeyed);
+            session.restore_folders(shared_folders);
             session.restore_files(shared_files);
         }
 
@@ -831,6 +843,8 @@ impl RoomSession {
             RoomBody::FileRequest { .. } | RoomBody::FileQueued { .. } | RoomBody::FileCancel { .. } => {
                 self.on_file_message(author, &envelope.body);
             }
+            RoomBody::FolderList { folder_id, path, from, .. } => self.on_folder_list(author, folder_id, path, *from),
+            RoomBody::FolderPage { .. } => self.on_folder_page(author, &envelope.body),
             RoomBody::FileLinkSignal { link, from_dialer, signal, .. } => {
                 self.on_file_link_signal(author, *link, *from_dialer, signal);
             }

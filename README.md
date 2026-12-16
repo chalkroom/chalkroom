@@ -28,6 +28,7 @@ All chat state, keys, and message history reside strictly in WebAssembly linear 
 ### Files
 
 * **Encrypted P2P File Sharing**: Files are posted to the room as cards, and each member pulls the file straight from the sender over their own direct link, in 64 KB chunks each sealed with ChaCha20-Poly1305 (header authenticated too). The sender uploads to two members at once and queues the rest; cards show progress and speed, with cancel and withdraw. Downloads stream to disk where the browser allows it (File System Access API) or are saved from memory; on iPhone and iPad, 💾 Save opens the share sheet. Files are never stored on a server, and a transfer stops if the sender leaves.
+* **Shared Folders**: Share a whole folder as one card. The others browse it, directory by directory, and download or open single files straight from your device. Read-only, nothing is uploaded anywhere, and hidden files (names starting with a dot) are never listed.
 * **Parallel File Connections (experiment)**: Uploads add extra WebRTC connections to the downloader while each one raises the speed, up to a cap set in ⚙️ Settings, for internet links where one connection can't fill the line.
 * **Photos, Videos and Audio in the Chat**: Pictures, GIFs, videos and audio files show right in the conversation, WhatsApp-style: small ones load by themselves once on screen, larger ones on a tap, and a tap on a picture opens it fullscreen. **⬇️ Download** still saves the file, from the copy already in memory. Drag files onto the room or paste a screenshot to attach them, several at a time; a photo that records where it was taken says so, with a one-tap **Remove location**.
 * **Voice Messages**: Tap 🎤 (or hold it) to record from your microphone, listen back, then send or discard. Every browser records MP3, which every browser and phone plays. The recording stays on your device, in memory, and members pull it from you like any shared file.
@@ -135,6 +136,18 @@ Tap **📎**, pick a file, optionally add a caption and send. Everyone in the ro
 - On iPhone and iPad a finished download waits on the card: tap **💾 Save** to open the share sheet (Save to Files, AirDrop, …) over dchat. Closing the sheet keeps the button. dchat never hands the file over unasked, because iOS would open it in another app and suspend dchat, which drops you from the room.
 - If you have no direct link to the sender (`via` in the member list), the card says *Sender not directly reachable*. While the sender is away the card says *Available when <name> is back*, and a running download pauses (*Paused: waiting for <name>*): when the link is back it goes on from the first missing chunk, whichever of you switched apps. If the sender leaves, or stays away past the 5 minutes, pending offers are marked unavailable and running transfers stop.
 - **Several at once, by drag and drop or paste.** Drop files anywhere on the room (a *Drop to attach* overlay shows while you drag), paste a screenshot or copied files into the message box, or pick several with 📎: up to 10 wait above the message box, each with its own ✕, and **Send** posts one card per file in order, with your caption on the first.
+
+#### Sharing a folder
+
+Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits above the message box with its file count and total size; **Send** posts it as one card.
+
+- Everyone with a direct link to you gets **Browse** on the card: a window with the folder's directories and files (name, size, date), 200 at a time. Each file has its own **⬇️ Download**, with the same progress, pause and resume as any shared file; pictures, videos and audio open from their name.
+- Nothing is copied when you share: your browser reads a file only when someone pulls it, and only the card (folder name, file count, total size) joins the room's history. The list of files is sent only to a member who opens the folder, directly, one directory at a time.
+- **Read-only.** Nobody can add, change or delete anything in your folder.
+- **Hidden files stay hidden.** Files and directories whose name starts with a dot (`.git`, `.env`, `.ssh`) are never listed and can't be asked for.
+- In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it.
+- **Stop sharing** on your card ends it for everyone, downloads in progress included. It also ends when you leave or reload.
+- Most phones can't pick a folder to share (📁 is hidden there), but they can browse and download from one.
 
 #### Photos, videos and audio in the chat
 

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 10;
+pub const PROTOCOL_VERSION: u32 = 11;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -92,6 +92,7 @@ mod tests {
     use crate::keycodes::DomCode;
     use crate::password::{password_room_key, password_room_topic, stretch_password};
     use crate::chat_log;
+    use crate::folder::{self, FolderEntry, FolderInfo};
     use crate::media::{self, MediaInfo, MediaKind, Thumbnail, WAVEFORM_BARS};
     use crate::succession;
     use crate::presence;
@@ -100,7 +101,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (10, "1e28c90f8efc9e1b3870283e019de53d6da19c0abcb42846117f47e0927da7ba");
+    const RECORDED: (u32, &str) = (11, "3fa9031ef6f116ab1684069241678b59d348a191681f6d629aa87ddc62d6b28a");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -205,6 +206,19 @@ mod tests {
                     thumb: Some(Thumbnail { mime_type: "image/webp".into(), data: "AAAA".into() }),
                     waveform: Some(vec![5; WAVEFORM_BARS]),
                 }),
+                folder: Some(FolderInfo { files: 9 }),
+            },
+            RoomBody::FolderList { to: "b".into(), folder_id: "f".into(), path: "a/b".into(), from: 200 },
+            RoomBody::FolderPage {
+                to: "b".into(),
+                folder_id: "f".into(),
+                path: "a/b".into(),
+                from: 200,
+                entries: Some(vec![
+                    FolderEntry { name: "d".into(), size: 0, modified: 0, file_id: None },
+                    FolderEntry { name: "a.txt".into(), size: 4, modified: 5, file_id: Some("g".into()) },
+                ]),
+                next: Some(202),
             },
             RoomBody::FileRequest { to: "b".into(), file_id: "f".into(), from_chunk: 7 },
             RoomBody::FileCancel { to: Some("b".into()), file_id: "f".into() },
@@ -250,6 +264,8 @@ mod tests {
             RoomBody::Chat { .. } => "Chat",
             RoomBody::VoiceState { .. } => "VoiceState",
             RoomBody::FileOffer { .. } => "FileOffer",
+            RoomBody::FolderList { .. } => "FolderList",
+            RoomBody::FolderPage { .. } => "FolderPage",
             RoomBody::FileRequest { .. } => "FileRequest",
             RoomBody::FileCancel { .. } => "FileCancel",
             RoomBody::FileQueued { .. } => "FileQueued",
@@ -356,6 +372,17 @@ mod tests {
         for mime in ["image/png", "image/jpg", "image/svg+xml", "video/quicktime", "audio/x-m4a", "audio/webm;codecs=opus"] {
             wire.push(format!("{mime}={:?}", media::preview_type(mime)));
         }
+        // Shared folders: what a listing may hold and name.
+        wire.push(format!(
+            "{} {} {} {} {} {:?} {}",
+            folder::FOLDER_PAGE,
+            folder::FOLDER_PAGE_NAME_BYTES,
+            folder::MAX_NAME_BYTES,
+            folder::MAX_DEPTH,
+            folder::MAX_PATH_BYTES,
+            folder::path_segments("a/.b"),
+            folder::is_hidden(".a")
+        ));
         hex::encode(Sha256::digest(wire.join("\n").as_bytes()))
     }
 

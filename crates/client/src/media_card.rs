@@ -713,6 +713,7 @@ mod tests {
             size,
             mime_type: mime.into(),
             media: None,
+            folder: None,
             status: FileTransferStatus::Offered,
         };
         let none = HashMap::new();

@@ -709,14 +709,16 @@ header {
   background-color: rgba(239, 68, 68, 0.15);
 }
 
-.attach-btn {
+.attach-btn,
+.folder-btn {
   font-size: 1.1rem;
   padding: 8px 12px;
   background-color: #374151;
   color: var(--text-primary);
 }
 
-.attach-btn:hover:not(:disabled) {
+.attach-btn:hover:not(:disabled),
+.folder-btn:hover:not(:disabled) {
   background-color: #4b5563;
 }
 
@@ -2750,4 +2752,142 @@ select.lobby-input {
   .media-viewer-bar {
     padding: 8px 12px;
   }
+}
+
+/* Shared folders: the card's browser, over the room (under the media viewer). */
+.modal-content.folder-browser {
+  max-width: 640px;
+  max-height: min(80vh, 720px);
+  padding: 16px;
+  gap: 10px;
+  text-align: start;
+  align-items: stretch;
+}
+
+.folder-browser-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-browser-icon {
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+.folder-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.folder-crumb {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-crumb:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.folder-crumb.current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.folder-crumb-sep {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.folder-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  min-height: 120px;
+}
+
+.folder-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background-color: rgba(17, 24, 39, 0.6);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+button.folder-entry {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+button.folder-entry:hover {
+  background-color: rgba(55, 65, 81, 0.7);
+}
+
+.folder-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.folder-entry-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+  text-align: start;
+}
+
+button.folder-entry-open {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.folder-entry-meta {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.folder-entry-audio {
+  width: 100%;
+}
+
+.modal-content p.folder-browser-note {
+  text-align: center;
+  padding: 12px 0;
+}
+
+.folder-more {
+  align-self: center;
 }

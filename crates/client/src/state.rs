@@ -301,7 +301,27 @@ pub struct FileOfferInfo {
     pub mime_type: String,
     /// What the author says about an image, video, audio file or voice message.
     pub media: Option<protocol::media::MediaInfo>,
+    /// The card is a shared folder (browsed, not downloaded): how many files it holds.
+    pub folder: Option<protocol::folder::FolderInfo>,
     pub status: FileTransferStatus,
+}
+
+/// A member's shared folder open in the browser: one directory of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderView {
+    pub folder_id: String,
+    pub author: String,
+    pub name: String,
+    /// The directory shown (`""`: the folder itself).
+    pub path: String,
+    pub entries: Vec<protocol::folder::FolderEntry>,
+    /// A page was asked for (from entry `asked`) and hasn't arrived.
+    pub loading: bool,
+    pub asked: u32,
+    /// Where the next page starts, when there is more.
+    pub next: Option<u32>,
+    /// The sharer has no such directory (any more).
+    pub missing: bool,
 }
 
 pub fn format_file_size(bytes: u64) -> String {
@@ -351,6 +371,8 @@ pub struct SessionCarry {
     pub identity: Rc<NostrBurnerKey>,
     /// Files we offered, still downloadable from us in the new room, by file id.
     pub shared_files: HashMap<String, web_sys::File>,
+    /// Folders we shared, still browsable in the new room, by card id.
+    pub shared_folders: HashMap<String, Rc<crate::folder::Shared>>,
     /// Who has been in the room longest, as we saw it (admin succession).
     pub first_seen: protocol::succession::FirstSeen,
     /// Earlier rooms' sessions still waiting for members who were away when the room moved
