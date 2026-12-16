@@ -709,14 +709,16 @@ header {
   background-color: rgba(239, 68, 68, 0.15);
 }
 
-.attach-btn {
+.attach-btn,
+.folder-btn {
   font-size: 1.1rem;
   padding: 8px 12px;
   background-color: #374151;
   color: var(--text-primary);
 }
 
-.attach-btn:hover:not(:disabled) {
+.attach-btn:hover:not(:disabled),
+.folder-btn:hover:not(:disabled) {
   background-color: #4b5563;
 }
 
@@ -2749,5 +2751,241 @@ select.lobby-input {
 
   .media-viewer-bar {
     padding: 8px 12px;
+  }
+}
+
+/* Shared folders: the card's browser, over the room (under the media viewer). */
+.modal-content.folder-browser {
+  max-width: 640px;
+  max-height: min(80vh, 720px);
+  padding: 16px;
+  gap: 10px;
+  text-align: start;
+  align-items: stretch;
+}
+
+.folder-browser-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-browser-icon {
+  font-size: 1.3rem;
+  line-height: 1;
+}
+
+.folder-crumbs {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.folder-crumb {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 0.9rem;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-crumb:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.folder-crumb.current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.folder-crumb-sep {
+  color: var(--text-muted);
+  font-size: 0.85rem;
+}
+
+.folder-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-y: auto;
+  min-height: 120px;
+}
+
+.folder-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background-color: rgba(17, 24, 39, 0.6);
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+button.folder-entry {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+button.folder-entry:hover {
+  background-color: rgba(55, 65, 81, 0.7);
+}
+
+.folder-entry-main {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.folder-entry-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.9rem;
+  text-align: start;
+}
+
+button.folder-entry-open {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.folder-entry-meta {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+}
+
+.folder-entry-audio {
+  width: 100%;
+}
+
+.modal-content p.folder-browser-note {
+  text-align: center;
+  padding: 12px 0;
+}
+
+.folder-more {
+  align-self: center;
+}
+
+/* Forwarded services (🔌) */
+.services-modal {
+  max-width: 520px;
+  text-align: start;
+}
+
+.services-heading {
+  margin: 16px 0 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.service-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.service-row {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.service-head,
+.service-actions,
+.service-user {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-actions {
+  margin-top: 8px;
+}
+
+.service-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.service-by,
+.service-count,
+.service-note,
+.service-target {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.service-target {
+  font-family: ui-monospace, monospace;
+}
+
+.service-mode[data-open="true"] {
+  color: #fcd34d;
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.service-link {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+}
+
+.service-users:empty {
+  display: none;
+}
+
+.service-users {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.service-user-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+
+.service-open-check {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .services-btn[data-empty="true"] {
+    display: none;
   }
 }

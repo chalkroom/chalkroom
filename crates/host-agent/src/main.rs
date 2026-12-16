@@ -58,6 +58,12 @@ struct Args {
     #[arg(long, requires = "mock_injector", default_value_t = 4)]
     mock_pads: u8,
 
+    /// A service on this computer or network that members you allow in dchat may use, as
+    /// [label=]host:port, e.g. ComfyUI=127.0.0.1:8188 (repeatable, up to 4). The room sees
+    /// the label, never the address. Nothing else can be reached through dchat-host.
+    #[arg(long = "forward", env = "DCHAT_HOST_FORWARD", value_delimiter = ',')]
+    forward: Vec<String>,
+
     /// Don't register the global stop shortcut (Ctrl+Alt+Shift+Q).
     #[arg(long)]
     no_hotkey: bool,
@@ -87,6 +93,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let interactive = std::io::stdin().is_terminal();
+    if args.forward.len() > protocol::tunnel::MAX_SERVICES {
+        fatal(&format!("At most {} services can be forwarded.", protocol::tunnel::MAX_SERVICES), 2, interactive);
+    }
+    let mut forwards = Vec::new();
+    for (index, input) in args.forward.iter().enumerate() {
+        match host_agent::tunnel::parse_target(input, index) {
+            Ok(target) => forwards.push(target),
+            Err(why) => fatal(&format!("--forward {why}"), 2, interactive),
+        }
+    }
     let mut origins = built_in_origins();
     origins.extend(normalize_origins(args.allow_origins.iter().map(String::as_str)));
     let mut origins = normalize_origins(origins.iter().map(String::as_str));
@@ -121,7 +137,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let (status_tx, mut status_rx) = mpsc::unbounded_channel::<String>();
-    let cfg = AgentConfig { port: args.port, allowed_origins: origins.clone(), test_api: args.mock_injector, ..AgentConfig::default() };
+    let cfg = AgentConfig { port: args.port, allowed_origins: origins.clone(), test_api: args.mock_injector, forwards: forwards.clone(), ..AgentConfig::default() };
     let agent = start(cfg, engine, args.test_code.clone(), recording, status_tx);
     let _ = ENGINE.set(agent.engine.clone());
     let default_hook = std::panic::take_hook();
@@ -145,6 +161,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     match &caps.pads_error {
         None => println!("Controllers: up to {}", caps.pads),
         Some(err) => println!("Controllers: unavailable: {err}"),
+    }
+    for target in &forwards {
+        println!("Can forward: {} ({}), only to members you allow in dchat", target.label, target.addr);
+    }
+    if !forwards.is_empty() {
+        println!("Whoever you allow can do whatever that service allows. Nothing is shared until you share it in the room.");
     }
     let shortcut = if args.no_hotkey {
         Err("turned off".to_string())

@@ -2,6 +2,7 @@
 //! so either side can (re)negotiate at any time without signaling glare.
 
 use protocol::ice_privacy::{scrub_sdp, AddressGate, RELEASE_WITHOUT_PUBLIC_MS};
+use protocol::tunnel::TUNNEL_LABEL;
 use protocol::{IceCandidateData, InputLane, SignalPayload, INPUT_EVENTS_LABEL, INPUT_STATE_LABEL};
 use futures::channel::oneshot;
 use std::cell::{Cell, RefCell};
@@ -46,6 +47,8 @@ pub enum LinkEvent {
     Chunk(Vec<u8>),
     /// A remote-control input packet arrived on one of the input channels.
     Input { lane: InputLane, packet: Vec<u8> },
+    /// A sealed forwarded-service packet arrived on the tunnel channel.
+    Tunnel(Vec<u8>),
 }
 
 /// Receives `(remote pubkey, link id, event)`. The id tells a replaced link's late
@@ -79,6 +82,8 @@ pub struct PeerLink {
     /// (unordered, never retransmitted), so neither waits behind chat or files.
     input_events: Rc<RefCell<Option<RtcDataChannel>>>,
     input_state: Rc<RefCell<Option<RtcDataChannel>>>,
+    /// Forwarded services (`protocol::tunnel`): ordered and reliable.
+    tunnel: Rc<RefCell<Option<RtcDataChannel>>>,
     /// Candidates that arrived before the remote description (relays can reorder).
     pending_ice: RefCell<Vec<IceCandidateData>>,
     /// Our candidates and descriptions on their way to `remote` (local addresses kept back).
@@ -129,6 +134,7 @@ impl PeerLink {
             file_drain_notify: Rc::new(RefCell::new(Vec::new())),
             input_events: Rc::new(RefCell::new(None)),
             input_state: Rc::new(RefCell::new(None)),
+            tunnel: Rc::new(RefCell::new(None)),
             pending_ice: RefCell::new(Vec::new()),
             gate,
             closed: Rc::new(Cell::new(false)),
@@ -159,8 +165,11 @@ impl PeerLink {
             lossy.set_ordered(false);
             lossy.set_max_retransmits(0);
             let state_dc = link.pc.create_data_channel_with_data_channel_dict(INPUT_STATE_LABEL, &lossy);
-            attach_input_callbacks(&state_dc, &link.remote, id, InputLane::State, on_event);
+            attach_input_callbacks(&state_dc, &link.remote, id, InputLane::State, on_event.clone());
             *link.input_state.borrow_mut() = Some(state_dc);
+            let tunnel_dc = link.pc.create_data_channel_with_data_channel_dict(TUNNEL_LABEL, &init);
+            attach_tunnel_callbacks(&tunnel_dc, &link.remote, id, on_event);
+            *link.tunnel.borrow_mut() = Some(tunnel_dc);
         } else {
             let chat = link.chat.clone();
             let chat_drain_notify = link.chat_drain_notify.clone();
@@ -168,6 +177,7 @@ impl PeerLink {
             let file_drain_notify = link.file_drain_notify.clone();
             let input_events = link.input_events.clone();
             let input_state = link.input_state.clone();
+            let tunnel = link.tunnel.clone();
             let remote = link.remote.clone();
             let on_dc = Closure::wrap(Box::new(move |ev: RtcDataChannelEvent| {
                 let dc = ev.channel();
@@ -188,6 +198,10 @@ impl PeerLink {
                     INPUT_STATE_LABEL => {
                         attach_input_callbacks(&dc, &remote, id, InputLane::State, on_event.clone());
                         *input_state.borrow_mut() = Some(dc);
+                    }
+                    TUNNEL_LABEL => {
+                        attach_tunnel_callbacks(&dc, &remote, id, on_event.clone());
+                        *tunnel.borrow_mut() = Some(dc);
                     }
                     _ => {}
                 }
@@ -292,6 +306,14 @@ impl PeerLink {
         }
     }
 
+    /// Send a sealed forwarded-service packet. Each stream's window bounds what can queue.
+    pub fn send_tunnel(&self, packet: &[u8]) -> bool {
+        match self.tunnel.borrow().as_ref() {
+            Some(dc) if dc.ready_state() == RtcDataChannelState::Open => dc.send_with_u8_array(packet).is_ok(),
+            _ => false,
+        }
+    }
+
     /// Start sending `track` (as part of `stream`) to this member; triggers renegotiation.
     pub fn add_track(&self, track: &MediaStreamTrack, stream: &MediaStream) -> RtcRtpSender {
         self.pc.add_track_0(track, stream)
@@ -307,7 +329,7 @@ impl PeerLink {
         for tx in self.file_drain_notify.borrow_mut().drain(..).chain(self.chat_drain_notify.borrow_mut().drain(..)) {
             let _ = tx.send(());
         }
-        for channel in [&self.chat, &self.files, &self.input_events, &self.input_state] {
+        for channel in [&self.chat, &self.files, &self.input_events, &self.input_state, &self.tunnel] {
             if let Some(dc) = channel.borrow().as_ref() {
                 dc.close();
             }
@@ -534,6 +556,18 @@ fn attach_input_callbacks(dc: &RtcDataChannel, remote: &str, id: u64, lane: Inpu
     let on_message = Closure::wrap(Box::new(move |ev: MessageEvent| {
         if let Ok(buffer) = ev.data().dyn_into::<js_sys::ArrayBuffer>() {
             on_event(&remote, id, LinkEvent::Input { lane, packet: js_sys::Uint8Array::new(&buffer).to_vec() });
+        }
+    }) as Box<dyn FnMut(MessageEvent)>);
+    dc.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    on_message.forget();
+}
+
+fn attach_tunnel_callbacks(dc: &RtcDataChannel, remote: &str, id: u64, on_event: LinkEventHandler) {
+    dc.set_binary_type(RtcDataChannelType::Arraybuffer);
+    let remote = remote.to_string();
+    let on_message = Closure::wrap(Box::new(move |ev: MessageEvent| {
+        if let Ok(buffer) = ev.data().dyn_into::<js_sys::ArrayBuffer>() {
+            on_event(&remote, id, LinkEvent::Tunnel(js_sys::Uint8Array::new(&buffer).to_vec()));
         }
     }) as Box<dyn FnMut(MessageEvent)>);
     dc.set_onmessage(Some(on_message.as_ref().unchecked_ref()));

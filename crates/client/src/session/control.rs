@@ -63,16 +63,27 @@ impl RoomSession {
     pub fn attach_agent(&self, link: Option<Rc<AgentLink>>) {
         if let Some(link) = &link {
             let s = self.clone();
-            link.set_listener(Some(Rc::new(move |event| match event {
-                AgentEvent::Ready => s.on_agent_ready(),
-                AgentEvent::Lost => s.refresh_control_availability(),
+            link.set_listener(Some(Rc::new(move |event| {
+                match event {
+                    AgentEvent::Ready => s.on_agent_ready(),
+                    AgentEvent::Lost => s.refresh_control_availability(),
+                    _ => {}
+                }
+                // Forwarded services use the same app (`tunnel.rs`).
+                s.on_tunnel_agent_event(event);
             })));
+        }
+        // Only a link that is paired already (a new session after a rekey) or resumes by
+        // itself shares again what was shared; a new pairing starts with nothing shared.
+        if !link.as_ref().is_some_and(|l| l.is_paired()) {
+            self.forget_services_to_restore();
         }
         *self.inner.control.agent.borrow_mut() = link;
         self.refresh_control_availability();
+        self.tunnel_agent_changed();
     }
 
-    fn agent(&self) -> Option<Rc<AgentLink>> {
+    pub(super) fn agent(&self) -> Option<Rc<AgentLink>> {
         self.inner.control.agent.borrow().clone().filter(|a| a.is_paired())
     }
 
@@ -389,6 +400,7 @@ impl RoomSession {
         let changes = self.inner.control.state.borrow_mut().set_available(false, ControlEnd::ShareEnded);
         self.apply_rights_changes(changes, None);
         self.release_all_my_control();
+        self.end_tunnel();
         if let Some(agent) = self.inner.control.agent.borrow_mut().take() {
             agent.set_listener(None);
         }

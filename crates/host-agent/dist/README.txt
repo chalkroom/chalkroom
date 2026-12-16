@@ -21,6 +21,25 @@ dchat-host window open while others control this computer.
 Stop at any time: Ctrl+Alt+Shift+Q (Windows and X11), Enter in this terminal,
 Ctrl+C, or Stop in dchat. Everything held down is released.
 
+Sharing a service (a port)
+--------------------------
+dchat-host can also let people in your dchat room use something that runs on
+this computer or in your network, for example a web interface:
+
+  dchat-host --forward ComfyUI=127.0.0.1:8188
+
+(--forward can be given up to 4 times; the name before "=" is what the room
+sees, never the address.) In dchat, tap the plug button, connect dchat-host and
+share the service. You choose whether each person must ask first or whether it
+is open to everyone in the room. Only the addresses given here can be reached.
+
+Whoever you let in can do whatever that service allows. Many tools have no
+login; with some (ComfyUI, for one) that means running code on this computer.
+
+To use a service someone else shares, run dchat-host as well (no --forward
+needed) and connect it from the plug button: dchat shows a local address such
+as http://127.0.0.1:41234 that works on this computer while you are connected.
+
 Linux setup (once)
 ------------------
 dchat-host creates virtual input devices through /dev/uinput. ./install.sh lets
@@ -40,5 +59,8 @@ Windows notes
 Privacy
 -------
 dchat-host listens only on 127.0.0.1, accepts only your dchat site, and pairs
-only with a tab that knows its one-time code. It connects nowhere else, writes
-no files, and never logs what anyone types.
+only with a tab that knows its one-time code. It connects nowhere else, except
+to the services you start it with (--forward) for members you allowed, writes
+no files, and never logs what anyone types or what passes through a service.
+A service you use from someone else appears on a 127.0.0.1 port: other programs
+on this computer can reach it while you are connected.

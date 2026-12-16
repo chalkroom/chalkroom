@@ -986,6 +986,7 @@ mod tests {
                 mime_type: "text/plain".into(),
                 caption: None,
                 media: None,
+                folder: None,
             },
         )
     }
@@ -1175,6 +1176,7 @@ mod tests {
                     mime_type: mime.into(),
                     caption: None,
                     media: Some(media),
+                    folder: None,
                 },
             )
         };

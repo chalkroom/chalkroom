@@ -1,6 +1,8 @@
 use crate::crypto::EncryptedPayload;
 use crate::crypto::{decrypt_json, encrypt_json};
+use crate::folder::{self, FolderEntry, FolderInfo};
 use crate::media::MediaInfo;
+use crate::tunnel::{self, ServiceEnd, ServiceInfo};
 use crate::nostr::{verify_message, NostrBurnerKey, NostrError};
 use serde::{Deserialize, Serialize};
 
@@ -224,7 +226,9 @@ pub enum RoomBody {
     /// A file the author shares with the room. Each member who wants it pulls it from
     /// the author over their direct link; files are never relayed. `media`: what an image,
     /// video, audio file or voice message looks like before anyone pulls it
-    /// (`protocol::media`, checked by `RoomBody::is_well_formed`).
+    /// (`protocol::media`, checked by `RoomBody::is_well_formed`). `folder`: the card is a
+    /// whole folder (`protocol::folder`): `name` is the folder's, `size` its total, and
+    /// members browse it with `FolderList` instead of pulling `file_id`.
     FileOffer {
         file_id: String,
         name: String,
@@ -232,7 +236,15 @@ pub enum RoomBody {
         mime_type: String,
         caption: Option<String>,
         media: Option<MediaInfo>,
+        folder: Option<FolderInfo>,
     },
+    /// Ask the author (`to`) of folder card `folder_id` what directory `path` holds (`""`:
+    /// the folder itself), from entry `from` of its listing on.
+    FolderList { to: String, folder_id: String, path: String, from: u32 },
+    /// The answer: the entries from `from` on (directories first, then by name), each file
+    /// with the id to pull it with; `next`: there is more, ask again from there. `entries: None`:
+    /// no such directory (or the folder is no longer shared).
+    FolderPage { to: String, folder_id: String, path: String, from: u32, entries: Option<Vec<FolderEntry>>, next: Option<u32> },
     /// Ask the author (`to`) to send their file over our direct link, from chunk
     /// `from_chunk` on (0 for a new download; the first missing chunk to resume one that
     /// stopped when a link dropped).
@@ -298,6 +310,17 @@ pub enum RoomBody {
     ControlGrant { to: String, mouse_keyboard: bool, pad: Option<u8>, reason: Option<ControlEnd> },
     /// The viewer gives back everything it holds on `to`'s computer and drops its request.
     ControlRelease { to: String },
+    /// The services the author forwards from their computer (`protocol::tunnel`): labels, whether
+    /// each is open to the room, and who is allowed on it. Never an address. Gossiped, so
+    /// everyone sees what is offered; `seq` increases with each update, and an empty list
+    /// ends them all.
+    ServiceStatus { seq: u64, services: Vec<ServiceInfo> },
+    /// Ask the sharer `to` to use their service.
+    ServiceRequest { to: String, service: u8 },
+    /// From the sharer: `to` may use the service now (`allowed`), or not (any more), with why.
+    ServiceGrant { to: String, service: u8, allowed: bool, reason: Option<ServiceEnd> },
+    /// The viewer gives its place on `to`'s service back (and drops a request still waiting).
+    ServiceRelease { to: String, service: u8 },
     /// Is this link still alive? Sent by a tab that was frozen (a phone that switched apps)
     /// over each link it still holds; `to` answers with `reply: true`. A link that stays
     /// silent is dropped and dialed again.
@@ -321,6 +344,8 @@ impl RoomBody {
         match self {
             RoomBody::FileRequest { to, .. }
             | RoomBody::FileQueued { to, .. }
+            | RoomBody::FolderList { to, .. }
+            | RoomBody::FolderPage { to, .. }
             | RoomBody::FileLinkSignal { to, .. }
             | RoomBody::SyncSummary { to, .. }
             | RoomBody::SyncAsk { to, .. }
@@ -331,6 +356,9 @@ impl RoomBody {
             | RoomBody::ControlRequest { to, .. }
             | RoomBody::ControlGrant { to, .. }
             | RoomBody::ControlRelease { to }
+            | RoomBody::ServiceRequest { to, .. }
+            | RoomBody::ServiceGrant { to, .. }
+            | RoomBody::ServiceRelease { to, .. }
             | RoomBody::LinkCheck { to, .. } => Some(to),
             RoomBody::FileCancel { to, .. } => to.as_deref(),
             _ => None,
@@ -341,7 +369,13 @@ impl RoomBody {
     /// log refuses what fails it), so no member keeps what another drops.
     pub fn is_well_formed(&self) -> bool {
         match self {
+            RoomBody::FileOffer { folder: Some(_), media, name, .. } => media.is_none() && folder::valid_name(name),
             RoomBody::FileOffer { media: Some(media), mime_type, .. } => media.is_valid(mime_type),
+            RoomBody::ServiceStatus { services, .. } => tunnel::valid_services(services),
+            RoomBody::FolderList { path, .. } => folder::path_segments(path).is_some(),
+            RoomBody::FolderPage { path, entries, .. } => {
+                folder::path_segments(path).is_some() && entries.as_ref().is_none_or(|e| folder::valid_page(e))
+            }
             _ => true,
         }
     }
@@ -578,6 +612,7 @@ mod tests {
             mime_type: "text/plain".into(),
             caption: Some("c".into()),
             media: None,
+            folder: None,
         };
         let env = RoomEnvelope::sign(&key, "adm", 1, offer).unwrap();
         let mut json: serde_json::Value = serde_json::to_value(&env).unwrap();
@@ -703,5 +738,36 @@ mod tests {
         assert!(verify_message(admin.pubkey(), &admin_proof_message("room1", "sessA"), &proof));
         assert!(!verify_message(admin.pubkey(), &admin_proof_message("room1", "sessB"), &proof));
         assert!(!verify_message(admin.pubkey(), &admin_proof_message("room2", "sessA"), &proof));
+    }
+    #[test]
+    fn test_folder_cards_and_listings_are_checked() {
+        let card = |name: &str, media: Option<MediaInfo>| RoomBody::FileOffer {
+            file_id: "f".into(),
+            name: name.into(),
+            size: 9,
+            mime_type: String::new(),
+            caption: None,
+            media,
+            folder: Some(FolderInfo { files: 3 }),
+        };
+        assert!(card("Photos", None).is_well_formed());
+        assert!(!card("a/b", None).is_well_formed());
+        assert!(!card("..", None).is_well_formed());
+        let list = |path: &str| RoomBody::FolderList { to: "a".into(), folder_id: "f".into(), path: path.into(), from: 0 };
+        assert!(list("").is_well_formed() && list("a/b").is_well_formed());
+        assert!(!list("../x").is_well_formed() && !list("a/.git").is_well_formed());
+        let page = |entries: Option<Vec<FolderEntry>>| RoomBody::FolderPage {
+            to: "a".into(),
+            folder_id: "f".into(),
+            path: "a".into(),
+            from: 0,
+            entries,
+            next: None,
+        };
+        let entry = |name: &str| FolderEntry { name: name.into(), size: 1, modified: 1, file_id: Some("g".into()) };
+        assert!(page(None).is_well_formed() && page(Some(vec![entry("x.txt")])).is_well_formed());
+        assert!(!page(Some(vec![entry("../x")])).is_well_formed());
+        assert_eq!(list("").recipient(), Some("a"));
+        assert_eq!(page(None).recipient(), Some("a"));
     }
 }

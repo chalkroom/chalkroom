@@ -1,4 +1,5 @@
 mod agent;
+mod folder;
 mod held_media;
 mod i18n;
 mod ice;
@@ -12,6 +13,7 @@ mod pwa;
 mod qr;
 mod recorder;
 mod remote_input;
+mod services;
 mod session;
 mod staging;
 mod state;
@@ -149,6 +151,8 @@ fn App() -> impl IntoView {
     // Remote control: the paired dchat-host app (app level: it survives a room rekey) and
     // which shared screen this tab is controlling right now.
     let (control, set_control) = signal(ControlUi::default());
+    let (services, set_services) = signal(state::ServicesUi::default());
+    let (show_services, set_show_services) = signal(false);
     let (agent_status, set_agent_status) = signal(AgentStatus::Off);
     let (agent_monitors, set_agent_monitors) = signal(None::<(Vec<MonitorInfo>, Option<u32>)>);
     let (agent_warning, set_agent_warning) = signal(None::<String>);
@@ -207,6 +211,11 @@ fn App() -> impl IntoView {
 
     // File sharing: files waiting to be sent (picked, dropped or pasted).
     let staged = RwSignal::new_local(Vec::<StagedFile>::new());
+    // Folders waiting to be sent, the member's folder being browsed, and the status of the
+    // files pulled from it (RAM only).
+    let staged_folders = RwSignal::new_local(Vec::<folder::StagedFolder>::new());
+    let folder_view = RwSignal::new(None::<state::FolderView>);
+    let folder_status = RwSignal::new(HashMap::<String, FileTransferStatus>::new());
     // Media loaded for viewing in the chat (RAM only, kept across rekeys), files this browser
     // couldn't decode, and the fullscreen viewer.
     let held_media = RwSignal::new(HeldMedia::default());
@@ -268,11 +277,14 @@ fn App() -> impl IntoView {
             update_required: set_update_required,
             no_turn: set_no_turn,
             control: set_control,
+            services: set_services,
             devices: set_device_choice,
             ready_files,
             chat_log,
             history_loading: set_history_loading,
             held_media,
+            folder_view,
+            folder_status,
         };
         set_room_id_sig.set(room_id.clone());
         match RoomSession::start(room_id, key, my_name.get_value(), signals, carry, host_ice.get_value(), hide_my_ip.get_untracked()) {
@@ -348,6 +360,8 @@ fn App() -> impl IntoView {
             failed_media.update(|failed| failed.clear());
             recorder.reset();
             staging::clear(staged);
+            staged_folders.update(|s| s.clear());
+            folder_view.set(None);
             chat_log.with_value(|log| log.borrow_mut().clear());
             set_screen.set(Screen::Removed);
         }
@@ -391,7 +405,8 @@ fn App() -> impl IntoView {
             return;
         }
         let files = staged.get_untracked();
-        if text.is_empty() && files.is_empty() {
+        let folders = staged_folders.get_untracked();
+        if text.is_empty() && files.is_empty() && folders.is_empty() {
             return;
         }
         // Their previews are still being made (a moment, at most a few seconds).
@@ -406,7 +421,7 @@ fn App() -> impl IntoView {
             let Some(session) = session else {
                 return;
             };
-            if files.is_empty() {
+            if files.is_empty() && folders.is_empty() {
                 match session.send_chat(&text) {
                     Ok(()) => set_input_text.set(String::new()),
                     Err(err) => log::warn!("Failed to send: {err}"),
@@ -428,6 +443,21 @@ fn App() -> impl IntoView {
                     }
                     Err(err) => {
                         log::warn!("Failed to send: {err}");
+                        set_toast.set(Some("toast_send_failed"));
+                        return;
+                    }
+                }
+            }
+            // Then one card per folder.
+            for item in folders {
+                match session.share_folder((*item.picked).clone(), caption.clone()) {
+                    Ok(_) => {
+                        caption = None;
+                        set_input_text.set(String::new());
+                        staged_folders.update(|s| s.retain(|i| i.key != item.key));
+                    }
+                    Err(err) => {
+                        log::warn!("Failed to share the folder: {err}");
                         set_toast.set(Some("toast_send_failed"));
                         return;
                     }
@@ -468,6 +498,15 @@ fn App() -> impl IntoView {
             set_toast.set(Some("toast_too_many_files"));
         }
     };
+    // A picked or dropped folder joins the ones waiting to be sent, once it has been read.
+    let stage_folder = move |picked: Option<folder::Picked>| match picked {
+        Some(picked) => {
+            if !folder::stage(staged_folders, picked) {
+                set_toast.set(Some("toast_too_many_files"));
+            }
+        }
+        None => set_toast.set(Some("toast_folder_failed")),
+    };
     // What the message bar shows of the recorder (changes only between modes, not with
     // every level sample).
     let rec_mode = Memo::new(move |_| recorder.phase.with(RecMode::of));
@@ -477,6 +516,7 @@ fn App() -> impl IntoView {
             && editing.with(|e| e.is_none())
             && input_text.with(|t| t.trim().is_empty())
             && staged.with(|s| s.is_empty())
+            && staged_folders.with(|s| s.is_empty())
     };
     let start_recording = move |held: bool| {
         recorder.start(held, audio_settings.get_untracked(), device_choice.get_untracked().mic, set_toast);
@@ -590,6 +630,27 @@ fn App() -> impl IntoView {
         agent_link.set_value(None);
         set_agent_monitors.set(None);
         with_session(&|s| s.attach_agent(None));
+    };
+    // ---- Forwarded services ---------------------------------------------------------------
+    let service_action = move |action: services::ServiceAction| {
+        use services::ServiceAction as A;
+        match action {
+            A::Close => set_show_services.set(false),
+            A::GetApp => {
+                set_show_services.set(false);
+                set_show_control_host.set(true);
+            }
+            A::Share { id } => with_session(&|s| s.share_service(id, false)),
+            A::Stop { id } => with_session(&|s| s.stop_service(id)),
+            A::SetOpen { id, open } => with_session(&|s| s.set_service_open(id, open)),
+            A::Allow { id, member } => with_session(&|s| s.allow_service(id, &member)),
+            A::Deny { id, member } => with_session(&|s| s.deny_service(id, &member)),
+            A::Revoke { id, member } => with_session(&|s| s.revoke_service(id, &member)),
+            A::Block { member } => with_session(&|s| s.block_service_member(&member)),
+            A::Unblock { member } => with_session(&|s| s.unblock_service_member(&member)),
+            A::Request { sharer, id } => with_session(&|s| s.request_service(&sharer, id)),
+            A::Release { sharer, id } => with_session(&|s| s.release_service(&sharer, id)),
+        }
     };
     let open_control_host = move |_| {
         if let Some(doc) = window().and_then(|w| w.document()) {
@@ -868,6 +929,8 @@ fn App() -> impl IntoView {
             }
             if ev.key() == "Escape" && viewer.with_untracked(Option::is_some) {
                 close_viewer(media_ctx);
+            } else if ev.key() == "Escape" && folder_view.with_untracked(Option::is_some) {
+                folder_view.set(None);
             }
         }) as Box<dyn FnMut(web_sys::KeyboardEvent)>);
         if let Some(doc) = window().and_then(|w| w.document()) {
@@ -909,6 +972,12 @@ fn App() -> impl IntoView {
                     drag_depth.set_value(0);
                     set_dragging.set(false);
                     if can_attach() {
+                        // Read now: after the event the browser no longer tells what was dropped.
+                        for dropped in folder::dropped_folders(&transfer) {
+                            wasm_bindgen_futures::spawn_local(async move {
+                                stage_folder(folder::from_dropped(dropped).await);
+                            });
+                        }
                         stage_files(staging::files_of(&transfer));
                     }
                 }
@@ -1018,6 +1087,13 @@ fn App() -> impl IntoView {
                 .filter(|f| f.size > LARGE_FILE_BYTES)
                 .map(|f| f.name.clone())
         });
+        // A file listed in the folder being browsed.
+        let large = large.or_else(|| {
+            folder_view.with_untracked(|view| {
+                let entries = view.as_ref().map(|v| v.entries.as_slice()).unwrap_or_default();
+                entries.iter().find(|e| e.file_id.as_deref() == Some(file_id.as_str())).filter(|e| e.size > LARGE_FILE_BYTES).map(|e| e.name.clone())
+            })
+        });
         let has_picker = window()
             .and_then(|w| js_sys::Reflect::get(&w, &"showSaveFilePicker".into()).ok())
             .is_some_and(|f| f.is_function());
@@ -1039,6 +1115,11 @@ fn App() -> impl IntoView {
             ready_files.update_value(|ready| {
                 ready.remove(&file_id);
             });
+            folder_status.update(|statuses| {
+                if let Some(FileTransferStatus::ReadyToSave { summary, withdrawn }) = statuses.get(&file_id).cloned() {
+                    statuses.insert(file_id.clone(), FileTransferStatus::Completed { summary, withdrawn });
+                }
+            });
             set_messages.update(|msgs| {
                 if let Some(msg) = msgs.iter_mut().find(|m| m.id == file_id) {
                     if let Some(file) = msg.file.as_mut() {
@@ -1057,6 +1138,12 @@ fn App() -> impl IntoView {
         FileAction::Cancel => with_session(&|s| s.cancel_download(&file_id)),
         FileAction::Withdraw => with_session(&|s| s.withdraw_file(&file_id)),
         FileAction::Load => with_session(&|s| s.load_media(&file_id, false)),
+        FileAction::Browse => with_session(&|s| s.open_folder(&file_id)),
+    };
+    let folder_nav = move |nav: folder::Nav| match nav {
+        folder::Nav::Open(path) => with_session(&|s| s.browse_folder(&path)),
+        folder::Nav::More => with_session(&|s| s.more_of_folder()),
+        folder::Nav::Close => folder_view.set(None),
     };
     let has_messages = Memo::new(move |_| messages.with(|m| !m.is_empty()));
     let start_edit = move |id: String, text: String| {
@@ -1549,6 +1636,9 @@ fn App() -> impl IntoView {
                         media_card(media_ctx, preview, file, live, msg.text.clone(), msg.author.clone(), msg.is_self, actions, file_action)
                             .into_any()
                     }
+                    None if file.folder.is_some() => {
+                        folder_card(lang, file, live, msg.text.clone(), msg.author.clone(), members, file_action).into_any()
+                    }
                     None => file_card(lang, file, live, msg.text.clone(), msg.author.clone(), members, file_action).into_any(),
                 }
             }
@@ -1679,6 +1769,20 @@ fn App() -> impl IntoView {
                             {move || t(lang.get(), "hide_my_ip_badge")}
                         </span>
                     })}
+                    // Services forwarded through dchat-host. With nothing shared and nothing to
+                    // share, small screens hide it (phones can't run the app).
+                    <button
+                        id="services-btn"
+                        class="btn btn-secondary services-btn"
+                        data-empty=move || (!services.with(services::has_any)).to_string()
+                        on:click=move |_| set_show_services.set(true)
+                        title=move || t(lang.get(), "services_btn_title")
+                    >
+                        {move || match services.with(services::badge_count) {
+                            0 => "🔌".to_string(),
+                            n => format!("🔌 {n}"),
+                        }}
+                    </button>
                     <button class="btn btn-secondary copy-invite-btn" on:click=copy_invite_link>
                         {move || if copied.get() { t(lang.get(), "btn_copied") } else { t(lang.get(), "btn_copy_link") }}
                     </button>
@@ -1992,6 +2096,15 @@ fn App() -> impl IntoView {
                 <div class="editing-hint">{move || t(lang.get(), "editing_hint")}</div>
             })}
 
+            {move || staged_folders.with(|s| !s.is_empty()).then(|| view! {
+                <div class="attachment-chips folder-chips">
+                    <For
+                        each=move || staged_folders.get()
+                        key=|item| item.key
+                        children=move |item| folder::staged_chip(lang, staged_folders, item)
+                    />
+                </div>
+            })}
             {move || staged.with(|s| !s.is_empty()).then(|| view! {
                 <div class="attachment-chips">
                     <For
@@ -2015,6 +2128,24 @@ fn App() -> impl IntoView {
                 }
             />
 
+            <input
+                type="file"
+                id="folder-input-hidden"
+                prop:webkitdirectory=true
+                style="display: none;"
+                on:change=move |ev| {
+                    let target: HtmlInputElement = event_target(&ev);
+                    let files: Vec<web_sys::File> =
+                        target.files().map(|list| (0..list.length()).filter_map(|i| list.get(i)).collect()).unwrap_or_default();
+                    target.set_value("");
+                    if !files.is_empty() {
+                        wasm_bindgen_futures::spawn_local(async move {
+                            stage_folder(folder::from_file_list(files).await);
+                        });
+                    }
+                }
+            />
+
             <footer class="input-bar" class:recording=move || rec_mode.get().capturing() class:reviewing=move || rec_mode.get() == RecMode::Review>
                 <button
                     class="btn btn-secondary attach-btn"
@@ -2033,6 +2164,33 @@ fn App() -> impl IntoView {
                 >
                     "📎"
                 </button>
+                {folder::can_pick().then(|| view! {
+                    <button
+                        class="btn btn-secondary folder-btn"
+                        class:is-hidden=move || rec_mode.get() != RecMode::Idle
+                        disabled=move || !can_post()
+                        on:click=move |_| {
+                            // Chromium hands over the folder itself (listed live, read-only);
+                            // elsewhere the browser hands over the files it holds now.
+                            if folder::has_picker() {
+                                wasm_bindgen_futures::spawn_local(async move {
+                                    if let Some(picked) = folder::pick_live().await {
+                                        stage_folder(Some(picked));
+                                    }
+                                });
+                            } else if let Some(input) = window()
+                                .and_then(|w| w.document())
+                                .and_then(|d| d.get_element_by_id("folder-input-hidden"))
+                                .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+                            {
+                                input.click();
+                            }
+                        }
+                        title=move || t(lang.get(), "folder_attach_title")
+                    >
+                        "📁"
+                    </button>
+                })}
                 {move || match rec_mode.get() {
                     RecMode::Idle => ().into_any(),
                     RecMode::Review => match recorder.phase.get_untracked() {
@@ -2090,7 +2248,7 @@ fn App() -> impl IntoView {
                     class="btn btn-primary send-btn"
                     class:is-hidden=move || show_mic() || rec_mode.get() != RecMode::Idle
                     disabled=move || !can_post() || staged.with(|s| s.iter().any(|f| f.preparing))
-                        || (input_text.get().trim().is_empty() && staged.with(|s| s.is_empty()))
+                        || (input_text.get().trim().is_empty() && staged.with(|s| s.is_empty()) && staged_folders.with(|s| s.is_empty()))
                     on:click=move |_| send_message()
                 >
                     {move || if editing.get().is_some() { t(lang.get(), "btn_save") } else { t(lang.get(), "btn_send") }}
@@ -2421,6 +2579,8 @@ fn App() -> impl IntoView {
                 }
             })}
 
+            {move || show_services.get().then(|| services::modal(lang, services, names, service_action))}
+
             // Remote control of this computer (the sharer's side)
             {move || show_control_host.get().then(|| view! {
                 <div class="modal-backdrop" on:click=move |_| set_show_control_host.set(false)>
@@ -2485,6 +2645,20 @@ fn App() -> impl IntoView {
                         })}
                         {move || agent_status.with(AgentStatus::is_paired).then(|| view! {
                             <div class="agent-paired">
+                                {move || match services.with(|ui| ui.mine.len()) {
+                                    0 => view! { <p class="lobby-hint services-forward-hint">{move || t(lang.get(), "services_forward_hint")}</p> }.into_any(),
+                                    _ => view! {
+                                        <button
+                                            class="btn btn-secondary btn-sm agent-services-btn"
+                                            on:click=move |_| {
+                                                set_show_control_host.set(false);
+                                                set_show_services.set(true);
+                                            }
+                                        >
+                                            {move || format!("🔌 {}", t(lang.get(), "services_title"))}
+                                        </button>
+                                    }.into_any(),
+                                }}
                                 {move || agent_status.with(|s| match s {
                                     AgentStatus::Paired { caps, .. } => caps.mouse_keyboard_error.clone(),
                                     _ => None,
@@ -2571,6 +2745,8 @@ fn App() -> impl IntoView {
             {move || quality_menu.get().map(|menu| quality_menu_view(lang, menu, video_presets, pick_quality))}
 
             // Images and videos opened from the chat, over everything.
+            // A member's shared folder, browsed (under the viewer: files open from it).
+            {folder::browser(media_ctx, folder_view, folder_status, file_action, folder_nav)}
             {media_viewer(media_ctx, download_file)}
             // Files dragged over the room.
             {move || dragging.get().then(|| view! {
@@ -2588,6 +2764,11 @@ fn App() -> impl IntoView {
                             with_session(&|s| if allow { s.grant_control(&member) } else { s.deny_control(&member) });
                         })
                     />
+                    <For
+                        each=move || services.get().prompts
+                        key=|p| p.clone()
+                        children=move |p| services::prompt(lang, p, names, service_action)
+                    />
                 </div>
                 {move || toast.get().map(|key| {
                     set_timeout(move || set_toast.set(None), std::time::Duration::from_secs(3));
@@ -2599,13 +2780,82 @@ fn App() -> impl IntoView {
 }
 
 #[derive(Clone, Copy)]
-enum FileAction {
+pub(crate) enum FileAction {
     Download,
     Save,
     Cancel,
     Withdraw,
     /// Pull an image, video or voice message into the chat to view it.
     Load,
+    /// Open a shared folder's card to browse it.
+    Browse,
+}
+
+/// A shared folder's card: what it holds, and Browse (or, for its sharer, Stop sharing).
+fn folder_card(
+    lang: ReadSignal<Language>,
+    file: FileOfferInfo,
+    live: Memo<Option<FileTransferStatus>>,
+    caption: String,
+    author: String,
+    members: ReadSignal<Vec<MemberUi>>,
+    on_action: impl Fn(FileAction, String) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let id = file.file_id.clone();
+    let files = file.folder.map_or(0, |f| f.files);
+    let size = file.size;
+    let button = move |action: FileAction, class: &'static str, key: &'static str| {
+        let id = id.clone();
+        view! {
+            <button class=class on:click=move |_| on_action(action, id.clone())>
+                {move || t(lang.get(), key)}
+            </button>
+        }
+    };
+    let actions = match file.status {
+        FileTransferStatus::Sharing { .. } => view! {
+            <div class="file-status-row">
+                <span class="file-status-text">{move || t(lang.get(), "folder_shared_room")}</span>
+                {button(FileAction::Withdraw, "btn btn-sm btn-danger file-withdraw-btn", "folder_stop")}
+            </div>
+        }
+        .into_any(),
+        FileTransferStatus::Offered => {
+            let browse = button(FileAction::Browse, "btn btn-sm btn-primary folder-browse-btn", "folder_browse");
+            let who = author.clone();
+            let link = move || members.with(|m| m.iter().find(|x| x.pubkey == who).map(|x| (x.link.clone(), x.name.clone())));
+            view! {
+                <div class="file-status-row">
+                    {move || match link() {
+                        Some((LinkUi::Direct, _)) => view! { {browse.clone()} }.into_any(),
+                        Some((LinkUi::Away, name)) => view! {
+                            <span class="file-status-text file-sender-away" dir="auto">
+                                {move || t_replace_1(lang.get(), "file_sender_away", "{name}", &name)}
+                            </span>
+                        }
+                        .into_any(),
+                        _ => view! { <span class="file-status-text cancelled file-unreachable">{move || t(lang.get(), "file_unreachable")}</span> }.into_any(),
+                    }}
+                </div>
+            }
+            .into_any()
+        }
+        // Withdrawn, or its sharer left: as for any file card.
+        _ => file_actions(lang, &file, live, author, members, on_action, None),
+    };
+    view! {
+        <div class="file-card folder-card" data-file-id=file.file_id.clone()>
+            <div class="file-card-header">
+                <span class="file-icon">"📁"</span>
+                <div class="file-info">
+                    <span class="file-name" dir="auto">{file.name.clone()}</span>
+                    <span class="file-size">{move || folder::summary(lang.get(), files, size)}</span>
+                </div>
+            </div>
+            {(!caption.is_empty()).then(|| view! { <div class="file-caption" dir="auto">{caption}</div> })}
+            <div class="file-card-actions">{actions}</div>
+        </div>
+    }
 }
 
 /// A shared file card. Rendered again whenever its status changes (it is part of the key).
@@ -2639,7 +2889,7 @@ fn file_card(
 /// A file card's status line and buttons, for its status when the card was built. `media`:
 /// the card shows the file itself (media cards), so Download saves the copy held here, and
 /// images and videos show their progress over the picture instead.
-fn file_actions(
+pub(crate) fn file_actions(
     lang: ReadSignal<Language>,
     file: &FileOfferInfo,
     live: Memo<Option<FileTransferStatus>>,

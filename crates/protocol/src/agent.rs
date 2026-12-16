@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 /// Bumped whenever these messages change; the tab and the app must match exactly.
-pub const AGENT_PROTOCOL_VERSION: u32 = 1;
+pub const AGENT_PROTOCOL_VERSION: u32 = 2;
 pub const DEFAULT_AGENT_PORT: u16 = 7448;
 /// Crockford base32: no I, L, O or U, so a code read aloud or retyped survives.
 pub const PAIRING_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -34,6 +34,17 @@ pub struct AgentCaps {
     /// How many virtual controllers it can create (0 when unavailable).
     pub pads: u8,
     pub pads_error: Option<String>,
+    /// Services this app was started to forward (`--forward`), by id.
+    pub services: Vec<ServiceSpec>,
+}
+
+/// A service the app may forward to members the user allows. `target` (host:port) is for
+/// the user's own tab only: the room is told the label.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceSpec {
+    pub id: u8,
+    pub label: String,
+    pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,6 +80,13 @@ pub enum TabToAgent {
     /// Everything member `who` may do now (both `None` ends their control).
     Control { who: u32, name: String, kbm: Option<PointerMode>, pad: Option<u8> },
     Input { who: u32, ev: Vec<InputEvent> },
+    /// Forwarding (`protocol::tunnel`; frames travel as binary messages, `Frame::encode_agent`).
+    /// Sharer side: streams opened on `chan` connect to service `service`.
+    Forward { chan: u32, service: u8 },
+    /// Viewer side: listen on a loopback port; each connection to it is a stream on `chan`.
+    Listen { chan: u32 },
+    /// End `chan` and every stream on it.
+    CloseChan { chan: u32 },
     Bye,
 }
 
@@ -84,6 +102,10 @@ pub enum AgentToTab {
     Warning { code: String },
     /// The user stopped remote control on this computer (hotkey, terminal, Ctrl+C).
     Stopped { reason: String },
+    /// `Listen` succeeded: `http://127.0.0.1:port` reaches the service.
+    Listening { chan: u32, port: u16 },
+    /// `chan` can't be served (no such service, no port to listen on).
+    ChanClosed { chan: u32 },
 }
 
 /// Uppercase, no separators or spaces, and the Crockford look-alikes (O, I, L) fixed.
@@ -180,7 +202,7 @@ mod tests {
 
     /// The agent wire fingerprint recorded for `AGENT_PROTOCOL_VERSION`. When the test below
     /// fails, bump the version and record the new pair here.
-    const RECORDED: (u32, &str) = (1, "5a4b41de133fb5c19a2e58d42e93e91af1f500b6e8744390903199f3472ed609");
+    const RECORDED: (u32, &str) = (2, "8568f1916624dfbca7b2892fc7dfed204297906dbc664de5e2447d6b5f0b699c");
 
     fn tab_messages() -> Vec<TabToAgent> {
         vec![
@@ -204,6 +226,9 @@ mod tests {
                     InputEvent::Mode { mode: PointerMode::Desktop },
                 ],
             },
+            TabToAgent::Forward { chan: 1, service: 2 },
+            TabToAgent::Listen { chan: 3 },
+            TabToAgent::CloseChan { chan: 3 },
             TabToAgent::Bye,
         ]
     }
@@ -216,12 +241,21 @@ mod tests {
             TabToAgent::UseMonitor { .. } => "UseMonitor",
             TabToAgent::Control { .. } => "Control",
             TabToAgent::Input { .. } => "Input",
+            TabToAgent::Forward { .. } => "Forward",
+            TabToAgent::Listen { .. } => "Listen",
+            TabToAgent::CloseChan { .. } => "CloseChan",
             TabToAgent::Bye => "Bye",
         }
     }
 
     fn agent_messages() -> Vec<AgentToTab> {
-        let caps = AgentCaps { mouse_keyboard: true, mouse_keyboard_error: None, pads: 0, pads_error: Some("x".into()) };
+        let caps = AgentCaps {
+            mouse_keyboard: true,
+            mouse_keyboard_error: None,
+            pads: 0,
+            pads_error: Some("x".into()),
+            services: vec![ServiceSpec { id: 0, label: "ComfyUI".into(), target: "127.0.0.1:8188".into() }],
+        };
         vec![
             AgentToTab::Challenge { v: 1, nonce: "n".into(), os: AgentOs::Linux, agent: "dchat-host 0.1.0".into() },
             AgentToTab::Paired { proof: "p".into(), token: "t".into(), caps: caps.clone() },
@@ -234,6 +268,8 @@ mod tests {
             },
             AgentToTab::Warning { code: "w".into() },
             AgentToTab::Stopped { reason: "hotkey".into() },
+            AgentToTab::Listening { chan: 3, port: 40123 },
+            AgentToTab::ChanClosed { chan: 3 },
         ]
     }
 
@@ -246,19 +282,22 @@ mod tests {
             AgentToTab::Monitors { .. } => "Monitors",
             AgentToTab::Warning { .. } => "Warning",
             AgentToTab::Stopped { .. } => "Stopped",
+            AgentToTab::Listening { .. } => "Listening",
+            AgentToTab::ChanClosed { .. } => "ChanClosed",
         }
     }
 
     #[test]
     fn agent_wire_matches_agent_protocol_version() {
         let kinds: std::collections::HashSet<_> = tab_messages().iter().map(tab_kind).collect();
-        assert_eq!(kinds.len(), 7);
+        assert_eq!(kinds.len(), 10);
         let kinds: std::collections::HashSet<_> = agent_messages().iter().map(agent_kind).collect();
-        assert_eq!(kinds.len(), 7);
+        assert_eq!(kinds.len(), 9);
         let mut wire: Vec<String> = tab_messages().iter().map(|m| serde_json::to_string(m).unwrap()).collect();
         wire.extend(agent_messages().iter().map(|m| serde_json::to_string(m).unwrap()));
         wire.push(pair_proof("K7QM-4XPA", "a", "b"));
         wire.push(resume_proof("token", "a", "b"));
+        wire.push(hex::encode(crate::tunnel::Frame::data(2, b"d").encode_agent(1)));
         let current = hex::encode(Sha256::digest(wire.join("\n").as_bytes()));
         assert_eq!(
             RECORDED.0, AGENT_PROTOCOL_VERSION,

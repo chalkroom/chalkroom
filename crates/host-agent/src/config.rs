@@ -22,6 +22,9 @@ pub struct AgentConfig {
     pub bad_code_delay: Duration,
     /// Serve `/__test/*` (only with the mock injector).
     pub test_api: bool,
+    /// Services this app may forward to members the user allows (`--forward`): the only
+    /// addresses a tunnel can ever reach.
+    pub forwards: Vec<crate::tunnel::Target>,
 }
 
 impl Default for AgentConfig {
@@ -39,6 +42,7 @@ impl Default for AgentConfig {
             message_burst: 1000.0,
             bad_code_delay: Duration::from_secs(1),
             test_api: false,
+            forwards: Vec::new(),
         }
     }
 }

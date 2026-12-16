@@ -28,6 +28,8 @@ All chat state, keys, and message history reside strictly in WebAssembly linear 
 ### Files
 
 * **Encrypted P2P File Sharing**: Files are posted to the room as cards, and each member pulls the file straight from the sender over their own direct link, in 64 KB chunks each sealed with ChaCha20-Poly1305 (header authenticated too). The sender uploads to two members at once and queues the rest; cards show progress and speed, with cancel and withdraw. Downloads stream to disk where the browser allows it (File System Access API) or are saved from memory; on iPhone and iPad, 💾 Save opens the share sheet. Files are never stored on a server, and a transfer stops if the sender leaves.
+* **Shared Folders**: Share a whole folder as one card. The others browse it, directory by directory, and download or open single files straight from your device. Read-only, nothing is uploaded anywhere, and hidden files (names starting with a dot) are never listed.
+* **Forwarded Services**: Let members use something that runs on your computer or network, such as a web interface on some port (ComfyUI, a dashboard, a NAS page), through the `dchat-host` app on both sides. You choose per service: each member asks and you allow them, or it is open to everyone in the room. Encrypted over your direct link, never through a server.
 * **Parallel File Connections (experiment)**: Uploads add extra WebRTC connections to the downloader while each one raises the speed, up to a cap set in ⚙️ Settings, for internet links where one connection can't fill the line.
 * **Photos, Videos and Audio in the Chat**: Pictures, GIFs, videos and audio files show right in the conversation, WhatsApp-style: small ones load by themselves once on screen, larger ones on a tap, and a tap on a picture opens it fullscreen. **⬇️ Download** still saves the file, from the copy already in memory. Drag files onto the room or paste a screenshot to attach them, several at a time; a photo that records where it was taken says so, with a one-tap **Remove location**.
 * **Voice Messages**: Tap 🎤 (or hold it) to record from your microphone, listen back, then send or discard. Every browser records MP3, which every browser and phone plays. The recording stays on your device, in memory, and members pull it from you like any shared file.
@@ -136,6 +138,18 @@ Tap **📎**, pick a file, optionally add a caption and send. Everyone in the ro
 - If you have no direct link to the sender (`via` in the member list), the card says *Sender not directly reachable*. While the sender is away the card says *Available when <name> is back*, and a running download pauses (*Paused: waiting for <name>*): when the link is back it goes on from the first missing chunk, whichever of you switched apps. If the sender leaves, or stays away past the 5 minutes, pending offers are marked unavailable and running transfers stop.
 - **Several at once, by drag and drop or paste.** Drop files anywhere on the room (a *Drop to attach* overlay shows while you drag), paste a screenshot or copied files into the message box, or pick several with 📎: up to 10 wait above the message box, each with its own ✕, and **Send** posts one card per file in order, with your caption on the first.
 
+#### Sharing a folder
+
+Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits above the message box with its file count and total size; **Send** posts it as one card.
+
+- Everyone with a direct link to you gets **Browse** on the card: a window with the folder's directories and files (name, size, date), 200 at a time. Each file has its own **⬇️ Download**, with the same progress, pause and resume as any shared file; pictures, videos and audio open from their name.
+- Nothing is copied when you share: your browser reads a file only when someone pulls it, and only the card (folder name, file count, total size) joins the room's history. The list of files is sent only to a member who opens the folder, directly, one directory at a time.
+- **Read-only.** Nobody can add, change or delete anything in your folder.
+- **Hidden files stay hidden.** Files and directories whose name starts with a dot (`.git`, `.env`, `.ssh`) are never listed and can't be asked for.
+- In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it.
+- **Stop sharing** on your card ends it for everyone, downloads in progress included. It also ends when you leave or reload.
+- Most phones can't pick a folder to share (📁 is hidden there), but they can browse and download from one.
+
 #### Photos, videos and audio in the chat
 
 - **Pictures** (PNG, JPEG, GIF, WebP, AVIF, BMP), **videos** and **audio files** your browser can play show in the chat instead of as a plain file card. The sender's card carries a small blurred thumbnail (made from the picture itself, so it carries none of the photo's metadata), its size and length, so the chat keeps its layout before anything loads.
@@ -170,6 +184,23 @@ While you share your **entire screen** in the lounge, you can let someone else u
 6. **Stopping**: **Ctrl+Alt+Shift+Q** anywhere on the shared computer (Windows and X11 desktops), **⛔ Stop control** in the lounge bar, the **✕** next to a member, or Enter / Ctrl+C in dchat-host's terminal. Control also ends when you stop sharing, leave voice, or the app disconnects, and everything held down is released.
 
 Security: dchat-host only listens on `127.0.0.1`, only accepts your dchat site, and pairs only with someone who types its code (both sides prove they know it). Your tab forwards input only from the person you allowed, and the app checks that again. Mouse and keyboard give full use of your computer, including allowing others: only allow people you trust.
+
+### Sharing a Service (a port on your computer or network)
+
+Have something running on a port, say ComfyUI at `127.0.0.1:8188` or a web page on a device in your network, and want the people in the room to use it? Browsers can't open network connections of their own, so this goes through the companion app, **`dchat-host`**, on **both** computers: yours connects to the service, theirs offers it on a local address in their browser. Linux and Windows; phones can't take part.
+
+1. **Start dchat-host with what it may forward**: `dchat-host --forward ComfyUI=127.0.0.1:8188` (repeat `--forward` for up to 4 services; the name before `=` is what the room sees). Nothing else on your computer or network can be reached through it, and nothing is shared yet.
+2. **Connect it**: tap **🔌** in the room's top bar, **Connect dchat-host**, type the code and **Connect** (no voice seat needed).
+3. **Share**: in **🔌**, under *From this computer*, tap **Share with the room**. The room sees the name, never the address.
+4. **Choose who gets in**, per service, and change it whenever you like:
+   - **Ask first** (the default): a member taps **Request access**, you get a prompt with **Allow**, **Deny** and **Block**. Nobody gets in without your click, and someone whose connection to you dropped has to ask again.
+   - **Open to the room**: tick the box and confirm. Anyone in the room, including people who join later, gets in with **Connect**, without asking. Unticking it keeps those already connected and makes everyone else ask.
+5. **Using it** (the other side): start `dchat-host` (no `--forward` needed), connect it from **🔌**, then **Request access** or **Connect**. A link like `http://127.0.0.1:41234` appears: open it in your browser, or point any program at that address. It works only on your computer, and only while you stay connected.
+6. **Stopping**: **Stop sharing**, **Remove** or **Block** next to a member (blocked members can't ask again until you unblock them), disconnecting the app, or any way of stopping dchat-host (Ctrl+Alt+Shift+Q, Enter, Ctrl+C). Access also ends when the direct connection to that member drops, when the admin rotates the link (the service stays shared; members connect again), and after 10 minutes without an open connection.
+
+Limits: up to 4 services per member, 8 members per service, 64 connections per member. One TCP port per service (web interfaces, including their WebSockets, work; FTP, which opens extra ports, and UDP don't). Speed is that of one WebRTC data channel between the two of you.
+
+Security: **whoever you let in can do whatever the service lets them do.** Many tools have no login and trust everyone who can reach them; with ComfyUI and similar tools that includes running code on your computer. Share only with people you trust, and think twice before opening a service to the room: anyone who has the room link (and password) can then use it. dchat forwards the connection as it is and adds no login of its own. On the using side, the local address is reachable by any program on that computer, and by web pages open in its browser, for as long as it is connected.
 
 ### Installing dchat as an App
 
