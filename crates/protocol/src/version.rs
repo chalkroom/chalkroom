@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -102,7 +102,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (12, "80e6e0a97c115d4835fdabed6c4dda388a803c6768b9e306d690c7fd049ca940");
+    const RECORDED: (u32, &str) = (13, "110e0a091a73c4f7d551b042c8643d5ecf17589641c97c6f3e3b6203f1fe7ff2");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -249,6 +249,7 @@ mod tests {
                 grants: vec![SealedGrant { to: "b".into(), payload: sealed() }],
             },
             RoomBody::AdminHandover { promote: true, sealed: sealed() },
+            RoomBody::AdminWipe,
             RoomBody::ControlStatus { seq: 1, available: true, controllers: 2, mouse_keyboard: Some("b".into()), pads: vec![None, Some("c".into())] },
             RoomBody::ControlRequest { to: "s".into(), mouse_keyboard: true, controller: true },
             RoomBody::ControlGrant { to: "b".into(), mouse_keyboard: false, pad: Some(1), reason: Some(ControlEnd::TakenOver) },
@@ -294,6 +295,7 @@ mod tests {
             RoomBody::NewerVersion { .. } => "NewerVersion",
             RoomBody::AdminRekey { .. } => "AdminRekey",
             RoomBody::AdminHandover { .. } => "AdminHandover",
+            RoomBody::AdminWipe => "AdminWipe",
             RoomBody::ControlStatus { .. } => "ControlStatus",
             RoomBody::ControlRequest { .. } => "ControlRequest",
             RoomBody::ControlGrant { .. } => "ControlGrant",
@@ -331,6 +333,8 @@ mod tests {
         wire.push(format!("{} {}", succession::ADMIN_ABSENT_MS, MAX_RANKING));
         // Away and return: how long a member out of reach keeps its place.
         wire.push(presence::AWAY_GRACE_MS.to_string());
+        // A room-wide wipe: how long it is obeyed.
+        wire.push(format!("{WIPE_MAX_AGE_MS} {WIPE_MAX_AHEAD_MS}"));
         // Who stays on the relays, and how long members join them for a knock.
         wire.push(format!(
             "{} {} {} {}",

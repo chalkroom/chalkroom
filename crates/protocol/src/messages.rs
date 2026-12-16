@@ -334,7 +334,25 @@ pub enum RoomBody {
     /// is left (`protocol::succession`). Everyone relays it, so an older heir sees that
     /// someone else is the heir now and drops its copy.
     AdminHandover { promote: bool, sealed: EncryptedPayload },
+    /// Admin only: the room ends for everyone. Every member who gets it erases its copy of
+    /// the conversation (chat log, loaded media, files) and leaves. Gossiped like a rekey,
+    /// obeyed only from a roster admin and only while fresh (`wipe_is_fresh`). Best effort:
+    /// it reaches whoever is reachable, and members away then get it when they return
+    /// within the grace (`SignalPayload::RekeyForward`).
+    AdminWipe,
     Leave,
+}
+
+/// A room-wide wipe (`RoomBody::AdminWipe`) older than this is ignored, so a recorded one
+/// can't be replayed into the room later. Longer than the away grace: members away when it
+/// was sent still get it handed over on their return.
+pub const WIPE_MAX_AGE_MS: u64 = 10 * 60_000;
+/// A wipe dated further ahead of our clock than this is ignored.
+pub const WIPE_MAX_AHEAD_MS: u64 = 5 * 60_000;
+
+/// Whether a wipe signed at `ts` is still obeyed at `now` (both ms, our own clock for `now`).
+pub fn wipe_is_fresh(ts: u64, now: u64) -> bool {
+    ts <= now.saturating_add(WIPE_MAX_AHEAD_MS) && now <= ts.saturating_add(WIPE_MAX_AGE_MS)
 }
 
 impl RoomBody {
@@ -572,6 +590,19 @@ mod tests {
         assert_eq!(status.recipient(), None, "everyone sees who controls what");
         let rekey = RoomBody::AdminRekey { kicked: Some("x".into()), grants: vec![] };
         assert_eq!(rekey.recipient(), None, "rekeys are gossiped so relayed members get theirs");
+        assert_eq!(RoomBody::AdminWipe.recipient(), None, "a wipe is gossiped to the whole room");
+    }
+
+    #[test]
+    fn test_wipe_is_obeyed_only_while_fresh() {
+        const NOW: u64 = 1_700_000_000_000;
+        assert!(wipe_is_fresh(NOW, NOW));
+        assert!(wipe_is_fresh(NOW - WIPE_MAX_AGE_MS, NOW), "handed to a member back within the away grace");
+        assert!(!wipe_is_fresh(NOW - WIPE_MAX_AGE_MS - 1, NOW), "a recorded wipe can't be replayed later");
+        assert!(wipe_is_fresh(NOW + WIPE_MAX_AHEAD_MS, NOW));
+        assert!(!wipe_is_fresh(NOW + WIPE_MAX_AHEAD_MS + 1, NOW));
+        assert!(!wipe_is_fresh(u64::MAX, NOW) && !wipe_is_fresh(0, u64::MAX));
+        assert!(WIPE_MAX_AGE_MS > crate::presence::AWAY_GRACE_MS);
     }
 
     #[test]

@@ -94,6 +94,8 @@ pub struct SessionSignals {
     pub toast: WriteSignal<Option<&'static str>>,
     /// An admin removed this tab from the room.
     pub removed: WriteSignal<bool>,
+    /// An admin wiped the room for everyone: erase our copy and show the wiped screen.
+    pub wiped: WriteSignal<bool>,
     /// An admin moved the room: start a new session there.
     pub rekey: WriteSignal<Option<RekeyTarget>, LocalStorage>,
     /// Names of members currently typing.
@@ -208,6 +210,9 @@ struct Inner {
     succession: RefCell<Succession>,
     heir_check_queued: Cell<bool>,
     rekeying: Cell<bool>,
+    /// An admin wiped the room (the signed envelope): nothing more is taken in, and we
+    /// leave in a moment. A member linking with us until then is handed it.
+    wiped: RefCell<Option<RoomEnvelope>>,
     quiet_until: f64,
     last_typing_sent: Cell<f64>,
     typing: RefCell<HashMap<String, f64>>,
@@ -335,6 +340,7 @@ impl RoomSession {
                 succession: RefCell::new(Succession::new(first_seen, hold_until as u64)),
                 heir_check_queued: Cell::new(false),
                 rekeying: Cell::new(false),
+                wiped: RefCell::new(None),
                 quiet_until: if migrated { started_at + MIGRATION_QUIET_MS } else { 0.0 },
                 last_typing_sent: Cell::new(0.0),
                 typing: RefCell::new(HashMap::new()),
@@ -711,11 +717,19 @@ impl RoomSession {
         let controls = self.inner.control.envelopes.borrow();
         let services = self.inner.tunnel.envelopes.borrow();
         let newer = self.inner.newer_version.borrow();
-        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(services.values()).chain(newer.iter()) {
+        // After the Hellos (the wipe is obeyed only from a member known as an admin): a
+        // member who links with us between a wipe and our leaving learns the room ended.
+        let wiped = self.inner.wiped.borrow();
+        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(services.values()).chain(newer.iter()).chain(wiped.iter()) {
             if let Some(frame) = self.encode(envelope) {
                 link.send(&frame);
             }
         }
+    }
+
+    /// An admin wiped the room: we take nothing more in and are about to leave.
+    pub(super) fn is_wiped(&self) -> bool {
+        self.inner.wiped.borrow().is_some()
     }
 
     fn on_frame(&self, from: &str, frame: &str) {
@@ -737,6 +751,15 @@ impl RoomSession {
             return;
         }
         self.inner.dedup.borrow_mut().insert(&envelope.id);
+
+        // The room was wiped: nothing more is taken in. Room-wide messages (the wipe itself,
+        // if it comes again by another path) are still passed on until we leave.
+        if self.is_wiped() {
+            if envelope.body.recipient().is_none() && !matches!(envelope.body, RoomBody::RoutedSignal { .. } | RoomBody::Dm { .. }) {
+                self.relay_onward(&envelope, from, frame);
+            }
+            return;
+        }
 
         // Routed handshakes go toward their recipient only, never to the whole room.
         if let RoomBody::RoutedSignal { to, sealed } = &envelope.body {
@@ -760,7 +783,11 @@ impl RoomSession {
         } else {
             self.apply(&envelope);
         }
+        self.relay_onward(&envelope, from, frame);
+    }
 
+    /// Pass a room-wide message on to the neighbors without a direct link to its author.
+    fn relay_onward(&self, envelope: &RoomEnvelope, from: &str, frame: &str) {
         let targets = self
             .inner
             .roster
@@ -847,6 +874,7 @@ impl RoomSession {
             RoomBody::SyncBatch { envelopes, last, .. } => self.on_sync_batch(author, envelopes, *last),
             RoomBody::AdminRekey { kicked, grants } => self.on_admin_rekey(envelope, kicked.as_deref(), grants),
             RoomBody::AdminHandover { promote, sealed } => self.on_admin_handover(envelope, *promote, sealed),
+            RoomBody::AdminWipe => self.on_admin_wipe(envelope),
             RoomBody::FileCancel { to: None, .. } => {
                 // A withdrawal is part of the card's history.
                 self.log_merge(envelope);
@@ -1509,6 +1537,13 @@ impl RoomSession {
         }) as Box<dyn Fn() -> JsValue>);
         let _ = js_sys::Reflect::set(&hooks, &"adminKeyState".into(), admin_state.as_ref());
         admin_state.forget();
+
+        // Sign and send a room-wide wipe whatever our role (the button is admin-only), to
+        // check that members ignore one from a non-admin.
+        let s = self.clone();
+        let wipe = Closure::wrap(Box::new(move || s.publish(RoomBody::AdminWipe).is_some()) as Box<dyn Fn() -> bool>);
+        let _ = js_sys::Reflect::set(&hooks, &"sendWipeUnchecked".into(), wipe.as_ref());
+        wipe.forget();
 
         // Pause between uploaded chunks, so upload queues and interruptions can be observed.
         let s = self.clone();

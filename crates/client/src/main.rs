@@ -71,6 +71,8 @@ enum Screen {
     Full,
     /// An admin removed this tab from the room.
     Removed,
+    /// An admin wiped the room for everyone: this tab's copy is erased and it left.
+    Wiped,
 }
 
 #[component]
@@ -123,6 +125,7 @@ fn App() -> impl IntoView {
     let (names, set_names) = signal(HashMap::<String, String>::new());
     let (room_full, set_room_full) = signal(false);
     let (removed, set_removed) = signal(false);
+    let (wiped, set_wiped) = signal(false);
     let (rekey, set_rekey) = signal_local(None::<RekeyTarget>);
     let (connected_relays, set_connected_relays) = signal(0usize);
     let (relay_standby, set_relay_standby) = signal(false);
@@ -269,6 +272,7 @@ fn App() -> impl IntoView {
             voice_prompt: set_voice_prompt,
             toast: set_toast,
             removed: set_removed,
+            wiped: set_wiped,
             rekey: set_rekey,
             typing: set_typing,
             mention: set_mention_count,
@@ -352,18 +356,36 @@ fn App() -> impl IntoView {
             }
         }
     });
+    // Out of the room by an admin's decision: nothing of it stays in this tab.
+    let erase_room_copy = move || {
+        ready_files.update_value(|ready| ready.clear());
+        viewer.set(None);
+        held_media.update(|held| held.clear());
+        failed_media.update(|failed| failed.clear());
+        recorder.reset();
+        staging::clear(staged);
+        staged_folders.update(|s| s.clear());
+        folder_view.set(None);
+        chat_log.with_value(|log| log.borrow_mut().clear());
+    };
     Effect::new(move |_| {
         if removed.get() {
-            ready_files.update_value(|ready| ready.clear());
-            viewer.set(None);
-            held_media.update(|held| held.clear());
-            failed_media.update(|failed| failed.clear());
-            recorder.reset();
-            staging::clear(staged);
-            staged_folders.update(|s| s.clear());
-            folder_view.set(None);
-            chat_log.with_value(|log| log.borrow_mut().clear());
+            erase_room_copy();
             set_screen.set(Screen::Removed);
+        }
+    });
+    // An admin wiped the room for everyone: rows, private conversations and drafts go too.
+    Effect::new(move |_| {
+        if wiped.get() {
+            erase_room_copy();
+            set_messages.set(Vec::new());
+            set_dms.set(HashMap::new());
+            set_dm_unread.set(HashMap::new());
+            set_dm_open.set(None);
+            set_mention_count.set(0);
+            set_input_text.set(String::new());
+            set_show_qr.set(false);
+            set_screen.set(Screen::Wiped);
         }
     });
 
@@ -1287,6 +1309,11 @@ fn App() -> impl IntoView {
             with_session(&|s| s.rotate_link());
         }
     };
+    let wipe_room = move |_| {
+        if confirm(t(lang.get_untracked(), "confirm_wipe_room").to_string()) {
+            with_session(&|s| s.wipe_room());
+        }
+    };
     let hides_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_ip()));
     let hides_my_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_my_ip()));
     let has_password = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.has_password()));
@@ -1588,6 +1615,28 @@ fn App() -> impl IntoView {
                     <p class="lobby-desc">{move || t(lang.get(), "removed_desc")}</p>
                     <button
                         id="back-to-start-btn"
+                        class="btn btn-primary lobby-submit"
+                        on:click=move |_| {
+                            if let Some(win) = window() {
+                                let _ = win.location().set_href(&state::page_base_url());
+                            }
+                        }
+                    >
+                        {move || t(lang.get(), "btn_back_to_start")}
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
+    let wiped_view = move || {
+        view! {
+            <div class="lobby">
+                <div class="lobby-card room-wiped">
+                    <h2>{move || t(lang.get(), "wiped_title")}</h2>
+                    <p class="lobby-desc">{move || t(lang.get(), "wiped_desc")}</p>
+                    <button
+                        id="wiped-back-btn"
                         class="btn btn-primary lobby-submit"
                         on:click=move |_| {
                             if let Some(win) = window() {
@@ -2307,12 +2356,24 @@ fn App() -> impl IntoView {
                             {move || t(lang.get(), "scan_qr")}
                         </button>
                         <button
+                            id="wipe-session-btn"
                             class="btn btn-danger"
                             on:click=destroy_session
                             title=move || t(lang.get(), "wipe_session_title")
                         >
                             {move || t(lang.get(), "wipe_session")}
                         </button>
+                        // Admins only: end the room and erase everyone's copy (best effort).
+                        {move || am_admin.get().then(|| view! {
+                            <button
+                                id="wipe-room-btn"
+                                class="btn btn-danger"
+                                on:click=wipe_room
+                                title=move || t(lang.get(), "wipe_room_title")
+                            >
+                                {move || t(lang.get(), "wipe_room")}
+                            </button>
+                        })}
                     })}
                 </div>
             </header>
@@ -2323,6 +2384,7 @@ fn App() -> impl IntoView {
                 Screen::Room => room_view().into_any(),
                 Screen::Full => full_view().into_any(),
                 Screen::Removed => removed_view().into_any(),
+                Screen::Wiped => wiped_view().into_any(),
             }}
 
             // QR code of the invite link (never the admin link) for phone pairing

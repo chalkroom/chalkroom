@@ -9,14 +9,20 @@
 //! (`SignalPayload::RekeyForward`, sealed to them). Only the new room's introducers keep
 //! that pool open (`set_forwarding`, driven by the new session), so the relays see the same
 //! few members on the old topic as on the new one.
+//!
+//! Wipe for everyone (`RoomBody::AdminWipe`) ends the room: every member who gets the
+//! admin-signed envelope erases its copy of the conversation and leaves. Best effort: it
+//! reaches whoever is reachable; members away then are handed it the same way as a rekey,
+//! by the members who obeyed it (each listens on the room's relays until those absences
+//! would expire, or until its tab is closed).
 
 use super::RoomSession;
 use crate::names::pubkey_tag;
 use crate::state::{current_fragment, replace_fragment, RekeyTarget, SessionCarry};
 use leptos::prelude::*;
 use protocol::{
-    generate_key, generate_room_id, key_from_base64, key_to_base64, RoomBody, RoomEnvelope, RoomGrant, SealedGrant,
-    SignalPayload,
+    generate_key, generate_room_id, key_from_base64, key_to_base64, wipe_is_fresh, RoomBody, RoomEnvelope, RoomGrant,
+    SealedGrant, SignalPayload,
 };
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -30,7 +36,11 @@ const FORWARD_JITTER_MS: f64 = 1500.0;
 /// Answer the same member again only after this long (an answer can be lost).
 const FORWARD_AGAIN_MS: f64 = 10_000.0;
 
-/// A rekey we followed, kept for the members who were away when it happened.
+/// Give the wipe envelope time to reach (and be relayed to) everyone before our links close.
+const WIPE_DELAY_MS: u64 = 1500;
+
+/// A rekey we followed (or a wipe we obeyed), kept for the members who were away when it
+/// happened.
 pub(super) struct Forwarding {
     envelope: Rc<RoomEnvelope>,
     /// Members away when we followed it: their grant's holders, and the kicked member.
@@ -87,7 +97,67 @@ impl RoomSession {
         self.publish(RoomBody::AdminRekey { kicked, grants });
     }
 
+    /// End the room for everyone: every member who gets this erases its copy of the
+    /// conversation and leaves, and so do we. Best effort (see the module notes).
+    pub fn wipe_room(&self) {
+        if !self.is_admin() || self.inner.closed.get() || self.is_wiped() {
+            return;
+        }
+        self.publish(RoomBody::AdminWipe);
+    }
+
+    pub(super) fn on_admin_wipe(&self, envelope: &RoomEnvelope) {
+        if self.is_wiped() {
+            return;
+        }
+        let by_admin = self.inner.roster.borrow().get(&envelope.author).is_some_and(|m| m.is_admin);
+        if !by_admin {
+            log::warn!("Ignoring a wipe from a non-admin member");
+            return;
+        }
+        if !wipe_is_fresh(envelope.ts, js_sys::Date::now() as u64) {
+            log::warn!("Ignoring a wipe that isn't recent");
+            return;
+        }
+        log::info!("An admin wiped the room: erasing our copy and leaving");
+        *self.inner.wiped.borrow_mut() = Some(envelope.clone());
+        self.keep_wipe_for_away_members(envelope);
+        // The UI erases everything at once; the links stay a moment so the envelope is
+        // sent (ours) or passed on (`on_frame`) before they close.
+        self.inner.signals.wiped.set(true);
+        let s = self.clone();
+        set_timeout(
+            move || {
+                s.leave();
+                // Nobody moves on to a next session that would open this pool: listen here
+                // for the members away now, to hand them the wipe when they are back.
+                if s.forwarding_active() && s.pool().is_none() {
+                    s.open_pool(false);
+                }
+            },
+            std::time::Duration::from_millis(WIPE_DELAY_MS),
+        );
+    }
+
+    /// We obey the wipe in `envelope`: remember it for every member away now, to hand it to
+    /// them on the room's relays when they return (`forward_rekey`).
+    fn keep_wipe_for_away_members(&self, envelope: &RoomEnvelope) {
+        let absences = self.inner.absences.borrow();
+        let to = absences.away();
+        let until = absences.last_expiry_of(to.iter().map(String::as_str));
+        drop(absences);
+        let Some(until) = until else {
+            return;
+        };
+        log::info!("{} member(s) away during the wipe: listening on the relays for them", to.len());
+        *self.inner.forwarding.borrow_mut() =
+            Some(Forwarding { envelope: Rc::new(envelope.clone()), to, answered: HashMap::new(), until: until as f64 });
+    }
+
     pub(super) fn on_admin_rekey(&self, envelope: &RoomEnvelope, kicked: Option<&str>, grants: &[SealedGrant]) {
+        if self.is_wiped() {
+            return;
+        }
         let author = envelope.author.as_str();
         let by_admin = self.inner.roster.borrow().get(author).is_some_and(|m| m.is_admin);
         if !by_admin {
@@ -118,6 +188,10 @@ impl RoomSession {
         let s = self.clone();
         set_timeout(
             move || {
+                // Wiped meanwhile: the room ended, there is nowhere to follow it.
+                if s.is_wiped() {
+                    return;
+                }
                 // Pools kept for away members move on with us, this room's among them.
                 let mut forwarders = s.inner.forwarders.take();
                 if s.forwarding_active() {
@@ -229,26 +303,35 @@ impl RoomSession {
         let from = from.to_string();
         set_timeout(
             move || {
-                log::info!("Handing the rekey to {}, who was away", pubkey_tag(&from));
+                log::info!("Handing the admin's envelope to {}, who was away", pubkey_tag(&from));
                 pool.broadcast_signal(&signal);
             },
             std::time::Duration::from_millis((js_sys::Math::random() * FORWARD_JITTER_MS) as u64),
         );
     }
 
-    /// A member who moved hands us the rekey we missed while away: the admin's signed
-    /// envelope, checked as if it had come through the room.
+    /// A member who moved (or left after a wipe) hands us what we missed while away: the
+    /// admin's signed envelope, checked as if it had come through the room.
     pub(super) fn on_rekey_forward(&self, envelope: &RoomEnvelope) {
-        if self.inner.rekeying.get() || !envelope.verify(self.adm()) {
+        if self.inner.rekeying.get() || self.is_wiped() || !envelope.verify(self.adm()) {
             return;
         }
-        let RoomBody::AdminRekey { kicked, grants } = &envelope.body else {
-            return;
-        };
-        if !self.inner.dedup.borrow_mut().insert(&envelope.id) {
-            return;
+        match &envelope.body {
+            RoomBody::AdminRekey { kicked, grants } => {
+                if !self.inner.dedup.borrow_mut().insert(&envelope.id) {
+                    return;
+                }
+                log::info!("The room moved while we were away: following");
+                self.on_admin_rekey(envelope, kicked.as_deref(), grants);
+            }
+            RoomBody::AdminWipe => {
+                if !self.inner.dedup.borrow_mut().insert(&envelope.id) {
+                    return;
+                }
+                log::info!("The room was wiped while we were away");
+                self.on_admin_wipe(envelope);
+            }
+            _ => {}
         }
-        log::info!("The room moved while we were away: following");
-        self.on_admin_rekey(envelope, kicked.as_deref(), grants);
     }
 }
