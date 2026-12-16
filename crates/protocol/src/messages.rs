@@ -2,6 +2,7 @@ use crate::crypto::EncryptedPayload;
 use crate::crypto::{decrypt_json, encrypt_json};
 use crate::folder::{self, FolderEntry, FolderInfo};
 use crate::media::MediaInfo;
+use crate::tunnel::{self, ServiceEnd, ServiceInfo};
 use crate::nostr::{verify_message, NostrBurnerKey, NostrError};
 use serde::{Deserialize, Serialize};
 
@@ -309,6 +310,17 @@ pub enum RoomBody {
     ControlGrant { to: String, mouse_keyboard: bool, pad: Option<u8>, reason: Option<ControlEnd> },
     /// The viewer gives back everything it holds on `to`'s computer and drops its request.
     ControlRelease { to: String },
+    /// The services the author forwards from their computer (`protocol::tunnel`): labels, whether
+    /// each is open to the room, and who is allowed on it. Never an address. Gossiped, so
+    /// everyone sees what is offered; `seq` increases with each update, and an empty list
+    /// ends them all.
+    ServiceStatus { seq: u64, services: Vec<ServiceInfo> },
+    /// Ask the sharer `to` to use their service.
+    ServiceRequest { to: String, service: u8 },
+    /// From the sharer: `to` may use the service now (`allowed`), or not (any more), with why.
+    ServiceGrant { to: String, service: u8, allowed: bool, reason: Option<ServiceEnd> },
+    /// The viewer gives its place on `to`'s service back (and drops a request still waiting).
+    ServiceRelease { to: String, service: u8 },
     /// Is this link still alive? Sent by a tab that was frozen (a phone that switched apps)
     /// over each link it still holds; `to` answers with `reply: true`. A link that stays
     /// silent is dropped and dialed again.
@@ -344,6 +356,9 @@ impl RoomBody {
             | RoomBody::ControlRequest { to, .. }
             | RoomBody::ControlGrant { to, .. }
             | RoomBody::ControlRelease { to }
+            | RoomBody::ServiceRequest { to, .. }
+            | RoomBody::ServiceGrant { to, .. }
+            | RoomBody::ServiceRelease { to, .. }
             | RoomBody::LinkCheck { to, .. } => Some(to),
             RoomBody::FileCancel { to, .. } => to.as_deref(),
             _ => None,
@@ -356,6 +371,7 @@ impl RoomBody {
         match self {
             RoomBody::FileOffer { folder: Some(_), media, name, .. } => media.is_none() && folder::valid_name(name),
             RoomBody::FileOffer { media: Some(media), mime_type, .. } => media.is_valid(mime_type),
+            RoomBody::ServiceStatus { services, .. } => tunnel::valid_services(services),
             RoomBody::FolderList { path, .. } => folder::path_segments(path).is_some(),
             RoomBody::FolderPage { path, entries, .. } => {
                 folder::path_segments(path).is_some() && entries.as_ref().is_none_or(|e| folder::valid_page(e))

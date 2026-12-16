@@ -4,6 +4,7 @@
 
 mod admin;
 mod control;
+mod tunnel;
 mod extras;
 mod file_links;
 mod files;
@@ -26,6 +27,7 @@ use crate::state::{
     DmUi, LinkUi, LoungeMemberUi, MemberUi, MyVoiceUi, Notice, RekeyTarget, SessionCarry,
 };
 use control::Control;
+use tunnel::Tunnel;
 use file_links::FileLinks;
 use files::Files;
 use folders::Folders;
@@ -107,6 +109,8 @@ pub struct SessionSignals {
     pub no_turn: WriteSignal<bool>,
     /// Remote control: offers, my rights, requests waiting for my answer.
     pub control: WriteSignal<crate::state::ControlUi>,
+    /// Forwarded services: what we share, what others share, requests waiting for my answer.
+    pub services: WriteSignal<crate::state::ServicesUi>,
     /// The device choice, when the session changes it (a chosen device was missing, or 🔄
     /// moved to the next camera).
     pub devices: WriteSignal<crate::state::DeviceChoice>,
@@ -211,6 +215,7 @@ struct Inner {
     /// Members already reported as running another protocol version.
     other_versions: RefCell<HashSet<String>>,
     control: Control,
+    tunnel: Tunnel,
     /// Members who dropped out of reach without leaving: away, then gone after the grace.
     absences: RefCell<Absences>,
     /// When the ticker last ran (or the tab last came back): a gap means we were paused.
@@ -246,6 +251,7 @@ impl RoomSession {
         signals.folder_status.update(|statuses| statuses.clear());
         let params = RoomParams::from_fragment(&current_fragment());
         let migrated = carry.is_some();
+        let services = carry.as_ref().map(|c| c.services.clone()).unwrap_or_default();
         let (identity, shared_files, shared_folders, first_seen, forwarders) = match carry {
             Some(carry) => (carry.identity, carry.shared_files, carry.shared_folders, carry.first_seen, carry.forwarders),
             None => (
@@ -335,6 +341,7 @@ impl RoomSession {
                 dm_peers: RefCell::new(HashSet::new()),
                 other_versions: RefCell::new(HashSet::new()),
                 control: Control::default(),
+                tunnel: Tunnel::default(),
                 absences: RefCell::new(Absences::default()),
                 last_alive: Cell::new(started_at),
                 fast_beacon_until: Cell::new(started_at + FAST_BEACON_FOR_MS),
@@ -348,6 +355,7 @@ impl RoomSession {
         if migrated {
             session.push_notice(Notice::Rekeyed);
             session.restore_folders(shared_folders);
+            session.restore_services(services);
             session.restore_files(shared_files);
         }
 
@@ -618,6 +626,7 @@ impl RoomSession {
                 // Back from away (either side): stopped downloads go on, waiting DMs go out.
                 self.resume_downloads(remote);
                 self.flush_dm_outbox(remote);
+                self.refresh_services_ui();
             }
             LinkEvent::Closed => self.drop_link(remote, true),
             LinkEvent::Message(text) => self.on_frame(remote, &text),
@@ -627,6 +636,7 @@ impl RoomSession {
             LinkEvent::Negotiated => self.apply_video_params(remote),
             LinkEvent::Chunk(packet) => self.on_file_chunk(remote, None, &packet),
             LinkEvent::Input { lane, packet } => self.on_input_packet(remote, lane, &packet),
+            LinkEvent::Tunnel(packet) => self.on_tunnel_packet(remote, &packet),
         }
     }
 
@@ -638,6 +648,7 @@ impl RoomSession {
         self.forget_member_media(remote, false);
         self.on_file_peer_lost(remote);
         self.on_control_peer_lost(remote);
+        self.on_tunnel_peer_lost(remote);
         self.sync_peer_lost(remote);
         if failed {
             self.inner
@@ -698,8 +709,9 @@ impl RoomSession {
         let reports = self.inner.link_reports.borrow();
         let voices = self.inner.lounge.envelopes.borrow();
         let controls = self.inner.control.envelopes.borrow();
+        let services = self.inner.tunnel.envelopes.borrow();
         let newer = self.inner.newer_version.borrow();
-        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(newer.iter()) {
+        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(services.values()).chain(newer.iter()) {
             if let Some(frame) = self.encode(envelope) {
                 link.send(&frame);
             }
@@ -875,6 +887,10 @@ impl RoomSession {
                 self.on_control_grant(author, *mouse_keyboard, *pad, *reason);
             }
             RoomBody::ControlRelease { .. } => self.on_control_release(author),
+            RoomBody::ServiceStatus { .. } => self.on_service_status(envelope),
+            RoomBody::ServiceRequest { service, .. } => self.on_service_request(author, *service),
+            RoomBody::ServiceGrant { service, allowed, reason, .. } => self.on_service_grant(author, *service, *allowed, *reason),
+            RoomBody::ServiceRelease { service, .. } => self.on_service_release(author, *service),
             RoomBody::Leave => {
                 if author != self.inner.me {
                     self.remove_member(author);
@@ -947,6 +963,8 @@ impl RoomSession {
         self.forget_member_media(pubkey, true);
         self.on_file_peer_lost(pubkey);
         self.on_control_peer_lost(pubkey);
+        self.on_tunnel_peer_lost(pubkey);
+        self.on_tunnel_member_gone(pubkey);
         self.sync_peer_lost(pubkey);
         self.publish_link_state();
         self.recompute();
@@ -1100,6 +1118,7 @@ impl RoomSession {
 
     /// `pubkey` left, or stayed away for the whole grace: what waited for them ends.
     fn member_gone(&self, pubkey: &str) {
+        self.on_tunnel_member_gone(pubkey);
         self.on_file_author_gone(pubkey);
         self.stop_typing(pubkey);
         self.drop_dm_outbox(pubkey);
@@ -1270,6 +1289,7 @@ impl RoomSession {
                 s.drop_link(&remote, true);
             }
             s.control_tick();
+            s.tunnel_tick();
             s.sync_tick();
             s.succession_tick();
         }) as Box<dyn FnMut()>);

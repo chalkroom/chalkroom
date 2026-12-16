@@ -173,6 +173,63 @@ pub struct MyVoiceUi {
     pub video: VideoKind,
 }
 
+/// Forwarded services as the UI shows them (`session/tunnel.rs`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ServicesUi {
+    /// dchat-host is paired: needed to share a service and to use one.
+    pub app: bool,
+    /// What this computer's app can forward, shared or not.
+    pub mine: Vec<MyServiceUi>,
+    /// As the sharer: requests waiting for an answer, oldest first.
+    pub prompts: Vec<ServicePromptUi>,
+    /// Members blocked from every service of ours.
+    pub blocked: Vec<String>,
+    /// What other members share.
+    pub offers: Vec<ServiceOfferUi>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MyServiceUi {
+    pub id: u8,
+    pub label: String,
+    /// host:port, shown to the sharer only.
+    pub target: String,
+    /// Shared with the room, and whether it is open to everyone (`false`: ask first).
+    pub shared: Option<bool>,
+    pub users: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ServicePromptUi {
+    pub service: u8,
+    pub label: String,
+    pub member: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServiceOfferUi {
+    pub sharer: String,
+    pub id: u8,
+    pub label: String,
+    pub open: bool,
+    pub users: usize,
+    /// We hold a direct link to the sharer (a service can't be used without one).
+    pub linked: bool,
+    pub access: ServiceAccess,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ServiceAccess {
+    #[default]
+    None,
+    /// Waiting for the sharer's answer.
+    Requested,
+    /// Allowed; our app is opening its local port.
+    Starting,
+    /// Reachable at `127.0.0.1:port` on this computer.
+    Ready(u16),
+}
+
 /// Remote control as the UI shows it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ControlUi {
@@ -373,6 +430,9 @@ pub struct SessionCarry {
     pub shared_files: HashMap<String, web_sys::File>,
     /// Folders we shared, still browsable in the new room, by card id.
     pub shared_folders: HashMap<String, Rc<crate::folder::Shared>>,
+    /// Services we forwarded (id, open to the room) and members we blocked from them:
+    /// shared again in the new room; everyone asks or connects again there.
+    pub services: (Vec<(u8, bool)>, Vec<String>),
     /// Who has been in the room longest, as we saw it (admin succession).
     pub first_seen: protocol::succession::FirstSeen,
     /// Earlier rooms' sessions still waiting for members who were away when the room moved

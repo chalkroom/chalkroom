@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 11;
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -92,6 +92,7 @@ mod tests {
     use crate::keycodes::DomCode;
     use crate::password::{password_room_key, password_room_topic, stretch_password};
     use crate::chat_log;
+    use crate::tunnel::{self, Frame, ServiceEnd, ServiceInfo};
     use crate::folder::{self, FolderEntry, FolderInfo};
     use crate::media::{self, MediaInfo, MediaKind, Thumbnail, WAVEFORM_BARS};
     use crate::succession;
@@ -101,7 +102,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (11, "3fa9031ef6f116ab1684069241678b59d348a191681f6d629aa87ddc62d6b28a");
+    const RECORDED: (u32, &str) = (12, "80e6e0a97c115d4835fdabed6c4dda388a803c6768b9e306d690c7fd049ca940");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -253,6 +254,13 @@ mod tests {
             RoomBody::ControlGrant { to: "b".into(), mouse_keyboard: false, pad: Some(1), reason: Some(ControlEnd::TakenOver) },
             RoomBody::ControlRelease { to: "s".into() },
             RoomBody::LinkCheck { to: "b".into(), reply: true },
+            RoomBody::ServiceStatus {
+                seq: 1,
+                services: vec![ServiceInfo { id: 2, label: "ComfyUI".into(), open: true, users: vec!["b".into()] }],
+            },
+            RoomBody::ServiceRequest { to: "s".into(), service: 2 },
+            RoomBody::ServiceGrant { to: "b".into(), service: 2, allowed: false, reason: Some(ServiceEnd::Full) },
+            RoomBody::ServiceRelease { to: "s".into(), service: 2 },
             RoomBody::Leave,
         ]
     }
@@ -291,6 +299,10 @@ mod tests {
             RoomBody::ControlGrant { .. } => "ControlGrant",
             RoomBody::ControlRelease { .. } => "ControlRelease",
             RoomBody::LinkCheck { .. } => "LinkCheck",
+            RoomBody::ServiceStatus { .. } => "ServiceStatus",
+            RoomBody::ServiceRequest { .. } => "ServiceRequest",
+            RoomBody::ServiceGrant { .. } => "ServiceGrant",
+            RoomBody::ServiceRelease { .. } => "ServiceRelease",
             RoomBody::Leave => "Leave",
         }
     }
@@ -383,6 +395,26 @@ mod tests {
             folder::path_segments("a/.b"),
             folder::is_hidden(".a")
         ));
+        // Forwarded services: frames, the sealed packet's header, limits and reasons.
+        for frame in [Frame::open(1), Frame::data(2, b"d"), Frame::close(3), Frame::window(4, 5)] {
+            wire.push(hex::encode(frame.encode_room(6, false)));
+            wire.push(hex::encode(frame.encode_room(6, true)));
+        }
+        let packet = tunnel::seal_frame(&[7; 32], "a", "b", 9, 1, false, &Frame::open(1)).unwrap();
+        wire.push(format!("{:?} {} {}", &packet[..4], packet.len(), tunnel::TUNNEL_LABEL));
+        wire.push(format!(
+            "{} {} {} {} {} {} {}",
+            tunnel::MAX_SERVICES,
+            tunnel::MAX_SERVICE_USERS,
+            tunnel::MAX_STREAMS,
+            tunnel::STREAM_WINDOW,
+            tunnel::MAX_PAYLOAD,
+            tunnel::SERVICE_IDLE_MS,
+            tunnel::MAX_LABEL_CHARS
+        ));
+        for end in [ServiceEnd::Denied, ServiceEnd::Revoked, ServiceEnd::Full, ServiceEnd::Blocked, ServiceEnd::Stopped, ServiceEnd::Idle] {
+            wire.push(serde_json::to_string(&end).unwrap());
+        }
         hex::encode(Sha256::digest(wire.join("\n").as_bytes()))
     }
 

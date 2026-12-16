@@ -29,9 +29,17 @@ export default defineConfig({
       timeout: 60000,
     },
     {
-      // The remote-control companion app, recording instead of injecting.
-      command: 'cd .. && cargo run -p host-agent -- --mock-injector --test-code TEST-0000 --port 7499 --allow-origin http://127.0.0.1:3333 --no-hotkey',
+      // The remote-control companion app, recording instead of injecting. It may also
+      // forward one service: the dev server itself, under the label "Dev site".
+      command: 'cd .. && cargo run -p host-agent -- --mock-injector --test-code TEST-0000 --port 7499 --allow-origin http://127.0.0.1:3333 --no-hotkey --forward "Dev site=127.0.0.1:3333"',
       url: 'http://127.0.0.1:7499/health',
+      reuseExistingServer: true,
+      timeout: 180000,
+    },
+    {
+      // A second computer's app: the member who uses a forwarded service runs one too.
+      command: 'cd .. && cargo run -p host-agent -- --mock-injector --test-code TEST-0000 --port 7498 --allow-origin http://127.0.0.1:3333 --no-hotkey',
+      url: 'http://127.0.0.1:7498/health',
       reuseExistingServer: true,
       timeout: 180000,
     },

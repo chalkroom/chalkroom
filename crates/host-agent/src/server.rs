@@ -7,6 +7,7 @@
 use crate::config::{AgentConfig, TokenBucket};
 use crate::engine::{EngineCmd, EngineEvent, EngineHandle};
 use crate::inject::mock::Recording;
+use crate::tunnel::Tunnels;
 use crate::pairing::{random_token, PairOutcome, Pairing, RESUME_GRACE};
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade};
@@ -37,6 +38,8 @@ pub mod close {
 
 enum Outgoing {
     Text(String),
+    /// A tunnel frame (`protocol::tunnel::Frame::encode_agent`).
+    Binary(Vec<u8>),
     Close(u16, &'static str),
 }
 
@@ -46,6 +49,7 @@ pub struct AgentState {
     pub os: AgentOs,
     pairing: Mutex<Pairing>,
     engine: EngineHandle,
+    pub tunnels: Arc<Tunnels>,
     unauthenticated: AtomicUsize,
     generation: AtomicU64,
     current: Mutex<Option<(u64, mpsc::UnboundedSender<Outgoing>)>>,
@@ -58,6 +62,7 @@ impl AgentState {
         cfg: AgentConfig,
         caps: AgentCaps,
         engine: EngineHandle,
+        tunnels: Arc<Tunnels>,
         fixed_code: Option<String>,
         recording: Option<Recording>,
         status: mpsc::UnboundedSender<String>,
@@ -75,6 +80,7 @@ impl AgentState {
             os,
             pairing: Mutex::new(Pairing::new(fixed_code)),
             engine,
+            tunnels,
             unauthenticated: AtomicUsize::new(0),
             generation: AtomicU64::new(0),
             current: Mutex::new(None),
@@ -105,10 +111,19 @@ impl AgentState {
         }
     }
 
+    /// A tunnel frame for the paired tab (dropped when none is connected: the connections
+    /// it belongs to were closed with the socket).
+    pub fn send_frame(&self, frame: Vec<u8>) {
+        if let Some((_, tx)) = self.current.lock().expect("session lock").as_ref() {
+            let _ = tx.send(Outgoing::Binary(frame));
+        }
+    }
+
     /// The user stopped remote control here (Enter, hotkey, Ctrl+C): release everything,
-    /// tell the tab, end the session and show a new code.
+    /// close every forwarded connection, tell the tab, end the session and show a new code.
     pub fn stop(&self, reason: &str) {
         self.engine.send(EngineCmd::EndSession);
+        self.tunnels.close_all();
         let current = self.current.lock().expect("session lock").take();
         if let Some((_, tx)) = current {
             if let Ok(text) = serde_json::to_string(&AgentToTab::Stopped { reason: reason.to_string() }) {
@@ -217,6 +232,11 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
                             break;
                         }
                     }
+                    Some(Outgoing::Binary(bytes)) => {
+                        if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Some(Outgoing::Close(code, reason)) => {
                         let frame = CloseFrame { code, reason: Utf8Bytes::from_static(reason) };
                         let _ = sink.send(Message::Close(Some(frame))).await;
@@ -265,6 +285,8 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
     };
     if was_current {
         state.engine.send(EngineCmd::ReleaseAll);
+        // Forwarded connections end with the socket: the tab sets them up again if it resumes.
+        state.tunnels.close_all();
         state.pairing.lock().expect("pairing lock").disconnected(Instant::now());
         state.print("dchat disconnected: released all input. It can reconnect for a moment.");
         if let Some(code) = state.pairing_code() {
@@ -332,6 +354,7 @@ async fn authenticate(
                 PairOutcome::Paired { token, ack } => {
                     // A fresh session: nothing from an earlier tab carries over.
                     state.engine.send(EngineCmd::EndSession);
+                    state.tunnels.close_all();
                     let generation = take_over(state, tx);
                     let _ = tx.send(text(&AgentToTab::Paired { proof: ack, token, caps: state.caps.clone() }));
                     state.print("Paired with dchat. Waiting for you to allow someone to control this computer.");
@@ -402,7 +425,12 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                         last_rx = now;
                         continue;
                     }
-                    Some(Ok(Message::Binary(_))) => continue,
+                    // Tunnel frames: bounded by each stream's window, not by the input budget.
+                    Some(Ok(Message::Binary(bytes))) => {
+                        last_rx = now;
+                        state.tunnels.on_frame(&bytes);
+                        continue;
+                    }
                     _ => return,
                 };
                 last_rx = now;
@@ -429,8 +457,30 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                             state.engine.send(EngineCmd::Input { who, events: ev });
                         }
                     }
+                    TabToAgent::Forward { chan, service } => match state.tunnels.forward(chan, service) {
+                        Some(label) => state.print(format!("Forwarding {label} to a member you allowed in dchat.")),
+                        None => {
+                            let _ = tx.send(self::text(&AgentToTab::ChanClosed { chan }));
+                        }
+                    },
+                    TabToAgent::Listen { chan } => {
+                        let (state, tx) = (state.clone(), tx.clone());
+                        tokio::spawn(async move {
+                            match state.tunnels.listen(chan).await {
+                                Some(port) => {
+                                    state.print(format!("A service shared in dchat is at http://127.0.0.1:{port} on this computer."));
+                                    let _ = tx.send(self::text(&AgentToTab::Listening { chan, port }));
+                                }
+                                None => {
+                                    let _ = tx.send(self::text(&AgentToTab::ChanClosed { chan }));
+                                }
+                            }
+                        });
+                    }
+                    TabToAgent::CloseChan { chan } => state.tunnels.close_chan(chan),
                     TabToAgent::Bye => {
                         state.engine.send(EngineCmd::EndSession);
+                        state.tunnels.close_all();
                         state.current.lock().expect("session lock").take();
                         state.pairing.lock().expect("pairing lock").end_session();
                         state.print("dchat ended remote control.");

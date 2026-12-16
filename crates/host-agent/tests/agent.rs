@@ -3,7 +3,10 @@
 use futures_util::{SinkExt, StreamExt};
 use host_agent::engine::Engine;
 use host_agent::inject::mock::{Injected, Recorder, Recording};
+use host_agent::tunnel::Target;
 use host_agent::{router, start, AgentConfig, AgentState};
+use protocol::tunnel::{Frame, FrameKind, STREAM_WINDOW};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use protocol::{
     pair_ack_matches, pair_proof, resume_ack_matches, resume_proof, AgentToTab, DomCode, InputEvent, PointerMode,
     RefuseReason, TabToAgent, AGENT_PROTOCOL_VERSION,
@@ -26,6 +29,10 @@ struct Harness {
 }
 
 async fn start_agent(fixed_code: Option<&str>) -> Harness {
+    start_agent_forwarding(fixed_code, Vec::new()).await
+}
+
+async fn start_agent_forwarding(fixed_code: Option<&str>, forwards: Vec<Target>) -> Harness {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let recorder = Recorder::new(4);
@@ -37,6 +44,7 @@ async fn start_agent(fixed_code: Option<&str>) -> Harness {
         pre_auth_timeout: Duration::from_millis(500),
         bad_code_delay: Duration::from_millis(10),
         test_api: true,
+        forwards,
         ..AgentConfig::default()
     };
     let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -293,4 +301,254 @@ async fn health_and_test_endpoints() {
     stream.read_to_string(&mut response).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.ends_with("[]"), "{response}");
+}
+
+// ---- Forwarded services ------------------------------------------------------------------
+
+/// A TCP service that sends back whatever it gets.
+async fn echo_service() -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            tokio::spawn(async move {
+                let mut buffer = [0u8; 4096];
+                while let Ok(n) = socket.read(&mut buffer).await {
+                    if n == 0 || socket.write_all(&buffer[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    addr
+}
+
+async fn send_frame(ws: &mut Ws, chan: u32, frame: Frame) {
+    ws.send(Message::Binary(frame.encode_agent(chan).into())).await.unwrap();
+}
+
+/// Next tunnel frame from the app (text messages are skipped); `None` on close or after 2 s.
+async fn recv_frame(ws: &mut Ws) -> Option<(u32, Frame)> {
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => return Frame::decode_agent(&bytes),
+            Ok(Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_)))) => continue,
+            _ => return None,
+        }
+    }
+}
+
+/// Data frames of `stream` until `len` bytes arrived, confirming them as a tab would pass on.
+async fn recv_data(ws: &mut Ws, chan: u32, stream: u32, len: usize) -> Vec<u8> {
+    let mut data = Vec::new();
+    while data.len() < len {
+        match recv_frame(ws).await {
+            Some((c, frame)) if c == chan && frame.stream == stream && frame.kind == FrameKind::Data => {
+                send_frame(ws, chan, Frame::window(stream, frame.payload.len() as u32)).await;
+                data.extend_from_slice(&frame.payload);
+            }
+            Some((_, frame)) if frame.kind == FrameKind::Window => continue,
+            other => panic!("expected data, got {other:?}"),
+        }
+    }
+    data
+}
+
+fn target(addr: SocketAddr) -> Vec<Target> {
+    vec![Target { label: "Echo".into(), addr: addr.to_string() }]
+}
+
+#[tokio::test]
+async fn forwards_streams_only_to_the_services_it_was_started_with() {
+    let h = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+    let mut ws = connect(h.addr).await;
+    let nonce = challenge(&mut ws).await;
+    send(&mut ws, &TabToAgent::Hello { v: AGENT_PROTOCOL_VERSION, client_nonce: "n".into(), proof: pair_proof("TEST0000", &nonce, "n") }).await;
+    match recv(&mut ws).await {
+        Some(AgentToTab::Paired { caps, .. }) => {
+            assert_eq!(caps.services.len(), 1);
+            assert_eq!((caps.services[0].id, caps.services[0].label.as_str()), (0, "Echo"));
+        }
+        other => panic!("expected Paired, got {other:?}"),
+    }
+    // A service the app was not started with can't be reached.
+    send(&mut ws, &TabToAgent::Forward { chan: 9, service: 1 }).await;
+    assert_eq!(recv(&mut ws).await, Some(AgentToTab::ChanClosed { chan: 9 }));
+    // Frames on a chan nobody set up go nowhere.
+    send_frame(&mut ws, 5, Frame::open(1)).await;
+
+    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send_frame(&mut ws, 1, Frame::open(7)).await;
+    send_frame(&mut ws, 1, Frame::data(7, b"hello ")).await;
+    send_frame(&mut ws, 1, Frame::data(7, b"service")).await;
+    assert_eq!(recv_data(&mut ws, 1, 7, 13).await, b"hello service");
+    assert_eq!(h.state.tunnels.open_streams(), 1);
+
+    // Two streams stay apart; closing one leaves the other.
+    send_frame(&mut ws, 1, Frame::open(8)).await;
+    send_frame(&mut ws, 1, Frame::data(8, b"other")).await;
+    assert_eq!(recv_data(&mut ws, 1, 8, 5).await, b"other");
+    send_frame(&mut ws, 1, Frame::close(7)).await;
+    send_frame(&mut ws, 1, Frame::data(8, b"!")).await;
+    assert_eq!(recv_data(&mut ws, 1, 8, 1).await, b"!");
+    assert_eq!(h.state.tunnels.open_streams(), 1);
+
+    // Closing the chan ends what is left.
+    send(&mut ws, &TabToAgent::CloseChan { chan: 1 }).await;
+    send_frame(&mut ws, 1, Frame::data(8, b"late")).await;
+    assert_eq!(recv_frame(&mut ws).await, None, "nothing comes back on a closed chan");
+    assert_eq!(h.state.tunnels.open_streams(), 0);
+}
+
+#[tokio::test]
+async fn a_service_that_refuses_the_connection_closes_the_stream() {
+    // A port nothing listens on.
+    let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let h = start_agent_forwarding(Some("TEST0000"), target(free)).await;
+    let mut ws = connect(h.addr).await;
+    pair(&mut ws, "TEST0000").await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send_frame(&mut ws, 1, Frame::open(3)).await;
+    assert_eq!(recv_frame(&mut ws).await, Some((1, Frame::close(3))));
+    assert_eq!(h.state.tunnels.open_streams(), 0);
+}
+
+#[tokio::test]
+async fn a_stream_that_overruns_its_window_is_closed() {
+    // A service that never reads.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+        }
+    });
+    let h = start_agent_forwarding(Some("TEST0000"), target(addr)).await;
+    let mut ws = connect(h.addr).await;
+    pair(&mut ws, "TEST0000").await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send_frame(&mut ws, 1, Frame::open(1)).await;
+    let chunk = vec![0u8; 8 * 1024];
+    let mut closed = false;
+    // Far more than the window, never confirmed by the app (the service doesn't read).
+    for _ in 0..(STREAM_WINDOW as usize / chunk.len()) * 40 {
+        send_frame(&mut ws, 1, Frame::data(1, &chunk)).await;
+    }
+    while let Some((_, frame)) = recv_frame(&mut ws).await {
+        if frame.kind == FrameKind::Close {
+            closed = true;
+            break;
+        }
+    }
+    assert!(closed, "the app ends a stream whose sender ignores the window");
+    assert_eq!(h.state.tunnels.open_streams(), 0);
+}
+
+#[tokio::test]
+async fn two_apps_carry_a_connection_end_to_end() {
+    // The sharer's app forwards the service; the viewer's app listens on a loopback port.
+    let sharer = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+    let viewer = start_agent(Some("TEST0000")).await;
+    let mut sharer_ws = connect(sharer.addr).await;
+    pair(&mut sharer_ws, "TEST0000").await;
+    let mut viewer_ws = connect(viewer.addr).await;
+    pair(&mut viewer_ws, "TEST0000").await;
+    send(&mut sharer_ws, &TabToAgent::Forward { chan: 4, service: 0 }).await;
+    send(&mut viewer_ws, &TabToAgent::Listen { chan: 2 }).await;
+    let port = match recv(&mut viewer_ws).await {
+        Some(AgentToTab::Listening { chan: 2, port }) => port,
+        other => panic!("expected Listening, got {other:?}"),
+    };
+
+    // What the two tabs and the link between them do: pass frames on, chan to chan.
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                msg = viewer_ws.next() => match msg {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        let (_, frame) = Frame::decode_agent(&bytes).unwrap();
+                        sharer_ws.send(Message::Binary(frame.encode_agent(4).into())).await.unwrap();
+                    }
+                    Some(Ok(_)) => {}
+                    _ => return,
+                },
+                msg = sharer_ws.next() => match msg {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        let (_, frame) = Frame::decode_agent(&bytes).unwrap();
+                        viewer_ws.send(Message::Binary(frame.encode_agent(2).into())).await.unwrap();
+                    }
+                    Some(Ok(_)) => {}
+                    _ => return,
+                },
+            }
+        }
+    });
+
+    // Several megabytes each way: more than many windows, byte-exact.
+    let payload: Vec<u8> = (0..3_000_000u32).map(|i| (i.wrapping_mul(31) >> 3) as u8).collect();
+    let client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let (mut read_half, mut write_half) = client.into_split();
+    let sent = payload.clone();
+    let writer = tokio::spawn(async move {
+        write_half.write_all(&sent).await.unwrap();
+        write_half
+    });
+    let mut back = vec![0u8; payload.len()];
+    tokio::time::timeout(Duration::from_secs(20), read_half.read_exact(&mut back)).await.expect("echo in time").unwrap();
+    assert!(back == payload, "what comes back is what was sent");
+    assert_eq!((sharer.state.tunnels.open_streams(), viewer.state.tunnels.open_streams()), (1, 1));
+
+    // The client hangs up: both ends let go.
+    drop(writer.await.unwrap());
+    drop(read_half);
+    for _ in 0..100 {
+        if sharer.state.tunnels.open_streams() + viewer.state.tunnels.open_streams() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((sharer.state.tunnels.open_streams(), viewer.state.tunnels.open_streams()), (0, 0));
+}
+
+#[tokio::test]
+async fn stopping_or_losing_the_tab_closes_every_forwarded_connection() {
+    let h = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+    let mut ws = connect(h.addr).await;
+    pair(&mut ws, "TEST0000").await;
+    send(&mut ws, &TabToAgent::Listen { chan: 1 }).await;
+    let port = match recv(&mut ws).await {
+        Some(AgentToTab::Listening { port, .. }) => port,
+        other => panic!("expected Listening, got {other:?}"),
+    };
+    let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    assert_eq!(recv_frame(&mut ws).await.map(|(chan, frame)| (chan, frame.kind)), Some((1, FrameKind::Open)));
+    assert_eq!(h.state.tunnels.open_streams(), 1);
+
+    // The stop shortcut (or Enter, Ctrl+C...): the connection ends and the port is gone.
+    h.state.stop("test");
+    assert_eq!(h.state.tunnels.open_streams(), 0);
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), client.read(&mut byte)).await.expect("closed in time");
+    assert!(matches!(read, Ok(0) | Err(_)), "the local connection is closed");
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(TcpStream::connect(("127.0.0.1", port)).await.is_err(), "nothing listens any more");
+
+    // A tab whose socket drops takes its connections with it.
+    let mut ws = connect(h.addr).await;
+    let code = h.state.pairing_code().expect("a code for the next pairing");
+    pair(&mut ws, &code).await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send_frame(&mut ws, 1, Frame::open(1)).await;
+    send_frame(&mut ws, 1, Frame::data(1, b"x")).await;
+    assert_eq!(recv_data(&mut ws, 1, 1, 1).await, b"x");
+    drop(ws);
+    for _ in 0..100 {
+        if h.state.tunnels.open_streams() == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(h.state.tunnels.open_streams(), 0);
 }

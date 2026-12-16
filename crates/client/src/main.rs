@@ -13,6 +13,7 @@ mod pwa;
 mod qr;
 mod recorder;
 mod remote_input;
+mod services;
 mod session;
 mod staging;
 mod state;
@@ -150,6 +151,8 @@ fn App() -> impl IntoView {
     // Remote control: the paired dchat-host app (app level: it survives a room rekey) and
     // which shared screen this tab is controlling right now.
     let (control, set_control) = signal(ControlUi::default());
+    let (services, set_services) = signal(state::ServicesUi::default());
+    let (show_services, set_show_services) = signal(false);
     let (agent_status, set_agent_status) = signal(AgentStatus::Off);
     let (agent_monitors, set_agent_monitors) = signal(None::<(Vec<MonitorInfo>, Option<u32>)>);
     let (agent_warning, set_agent_warning) = signal(None::<String>);
@@ -274,6 +277,7 @@ fn App() -> impl IntoView {
             update_required: set_update_required,
             no_turn: set_no_turn,
             control: set_control,
+            services: set_services,
             devices: set_device_choice,
             ready_files,
             chat_log,
@@ -626,6 +630,27 @@ fn App() -> impl IntoView {
         agent_link.set_value(None);
         set_agent_monitors.set(None);
         with_session(&|s| s.attach_agent(None));
+    };
+    // ---- Forwarded services ---------------------------------------------------------------
+    let service_action = move |action: services::ServiceAction| {
+        use services::ServiceAction as A;
+        match action {
+            A::Close => set_show_services.set(false),
+            A::GetApp => {
+                set_show_services.set(false);
+                set_show_control_host.set(true);
+            }
+            A::Share { id } => with_session(&|s| s.share_service(id, false)),
+            A::Stop { id } => with_session(&|s| s.stop_service(id)),
+            A::SetOpen { id, open } => with_session(&|s| s.set_service_open(id, open)),
+            A::Allow { id, member } => with_session(&|s| s.allow_service(id, &member)),
+            A::Deny { id, member } => with_session(&|s| s.deny_service(id, &member)),
+            A::Revoke { id, member } => with_session(&|s| s.revoke_service(id, &member)),
+            A::Block { member } => with_session(&|s| s.block_service_member(&member)),
+            A::Unblock { member } => with_session(&|s| s.unblock_service_member(&member)),
+            A::Request { sharer, id } => with_session(&|s| s.request_service(&sharer, id)),
+            A::Release { sharer, id } => with_session(&|s| s.release_service(&sharer, id)),
+        }
     };
     let open_control_host = move |_| {
         if let Some(doc) = window().and_then(|w| w.document()) {
@@ -1744,6 +1769,20 @@ fn App() -> impl IntoView {
                             {move || t(lang.get(), "hide_my_ip_badge")}
                         </span>
                     })}
+                    // Services forwarded through dchat-host. With nothing shared and nothing to
+                    // share, small screens hide it (phones can't run the app).
+                    <button
+                        id="services-btn"
+                        class="btn btn-secondary services-btn"
+                        data-empty=move || (!services.with(services::has_any)).to_string()
+                        on:click=move |_| set_show_services.set(true)
+                        title=move || t(lang.get(), "services_btn_title")
+                    >
+                        {move || match services.with(services::badge_count) {
+                            0 => "🔌".to_string(),
+                            n => format!("🔌 {n}"),
+                        }}
+                    </button>
                     <button class="btn btn-secondary copy-invite-btn" on:click=copy_invite_link>
                         {move || if copied.get() { t(lang.get(), "btn_copied") } else { t(lang.get(), "btn_copy_link") }}
                     </button>
@@ -2540,6 +2579,8 @@ fn App() -> impl IntoView {
                 }
             })}
 
+            {move || show_services.get().then(|| services::modal(lang, services, names, service_action))}
+
             // Remote control of this computer (the sharer's side)
             {move || show_control_host.get().then(|| view! {
                 <div class="modal-backdrop" on:click=move |_| set_show_control_host.set(false)>
@@ -2604,6 +2645,20 @@ fn App() -> impl IntoView {
                         })}
                         {move || agent_status.with(AgentStatus::is_paired).then(|| view! {
                             <div class="agent-paired">
+                                {move || match services.with(|ui| ui.mine.len()) {
+                                    0 => view! { <p class="lobby-hint services-forward-hint">{move || t(lang.get(), "services_forward_hint")}</p> }.into_any(),
+                                    _ => view! {
+                                        <button
+                                            class="btn btn-secondary btn-sm agent-services-btn"
+                                            on:click=move |_| {
+                                                set_show_control_host.set(false);
+                                                set_show_services.set(true);
+                                            }
+                                        >
+                                            {move || format!("🔌 {}", t(lang.get(), "services_title"))}
+                                        </button>
+                                    }.into_any(),
+                                }}
                                 {move || agent_status.with(|s| match s {
                                     AgentStatus::Paired { caps, .. } => caps.mouse_keyboard_error.clone(),
                                     _ => None,
@@ -2708,6 +2763,11 @@ fn App() -> impl IntoView {
                         children=move |p| control_prompt(lang, p, names, move |member: String, allow: bool| {
                             with_session(&|s| if allow { s.grant_control(&member) } else { s.deny_control(&member) });
                         })
+                    />
+                    <For
+                        each=move || services.get().prompts
+                        key=|p| p.clone()
+                        children=move |p| services::prompt(lang, p, names, service_action)
                     />
                 </div>
                 {move || toast.get().map(|key| {

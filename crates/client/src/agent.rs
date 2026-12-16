@@ -8,6 +8,7 @@ use protocol::{
     pair_ack_matches, pair_proof, resume_ack_matches, resume_proof, AgentCaps, AgentOs, AgentToTab, InputEvent,
     MonitorInfo, RefuseReason, TabToAgent, AGENT_PROTOCOL_VERSION,
 };
+use protocol::tunnel::Frame;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
@@ -65,6 +66,12 @@ pub enum AgentEvent {
     Ready,
     /// Gone (closed, stopped or unpaired): control must end.
     Lost,
+    /// A forwarded connection's frame from the app (`protocol::tunnel`).
+    Frame { chan: u32, frame: Frame },
+    /// The app listens on this loopback port for `chan`.
+    Listening { chan: u32, port: u16 },
+    /// The app can't serve `chan`.
+    ChanClosed { chan: u32 },
 }
 
 #[derive(Clone, Copy)]
@@ -144,9 +151,20 @@ impl AgentLink {
         let on_message = {
             let link = Rc::downgrade(self);
             Closure::wrap(Box::new(move |ev: MessageEvent| {
-                if let (Some(link), Some(text)) = (link.upgrade(), ev.data().as_string()) {
+                let Some(link) = link.upgrade() else {
+                    return;
+                };
+                if let Some(text) = ev.data().as_string() {
                     if let Ok(message) = serde_json::from_str::<AgentToTab>(&text) {
                         link.on_message(message);
+                    }
+                } else if let Ok(buffer) = ev.data().dyn_into::<js_sys::ArrayBuffer>() {
+                    // Tunnel frames: only from an app that proved itself.
+                    if !link.paired.get() {
+                        return;
+                    }
+                    if let Some((chan, frame)) = Frame::decode_agent(&js_sys::Uint8Array::new(&buffer).to_vec()) {
+                        link.notify(AgentEvent::Frame { chan, frame });
                     }
                 }
             }) as Box<dyn FnMut(MessageEvent)>)
@@ -160,6 +178,7 @@ impl AgentLink {
                 }
             }) as Box<dyn FnMut(CloseEvent)>)
         };
+        ws.set_binary_type(web_sys::BinaryType::Arraybuffer);
         ws.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         ws.set_onclose(Some(on_close.as_ref().unchecked_ref()));
         on_message.forget();
@@ -185,6 +204,17 @@ impl AgentLink {
 
     pub fn send_input(&self, who: u32, events: Vec<InputEvent>) -> bool {
         !events.is_empty() && self.send(&TabToAgent::Input { who, ev: events })
+    }
+
+    /// A forwarded connection's frame for the paired app.
+    pub fn send_frame(&self, chan: u32, frame: &Frame) -> bool {
+        self.paired.get()
+            && self
+                .socket
+                .borrow()
+                .as_ref()
+                .filter(|ws| ws.ready_state() == WebSocket::OPEN)
+                .is_some_and(|ws| ws.send_with_u8_array(&frame.encode_agent(chan)).is_ok())
     }
 
     fn on_message(self: &Rc<Self>, message: AgentToTab) {
@@ -254,6 +284,16 @@ impl AgentLink {
             AgentToTab::Monitors { list, chosen } => self.signals.monitors.set(Some((list, chosen))),
             AgentToTab::Warning { code } => self.signals.warning.set(Some(code)),
             AgentToTab::Stopped { .. } => self.fail(AgentStatus::Stopped),
+            AgentToTab::Listening { chan, port } => {
+                if self.paired.get() {
+                    self.notify(AgentEvent::Listening { chan, port });
+                }
+            }
+            AgentToTab::ChanClosed { chan } => {
+                if self.paired.get() {
+                    self.notify(AgentEvent::ChanClosed { chan });
+                }
+            }
         }
     }
 

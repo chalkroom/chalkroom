@@ -95,6 +95,15 @@ Every agent modifying this codebase must enforce these non-negotiable security a
    - **Allowed site**: when none is built in or given and a console is attached, dchat-host asks; `origin_from_input` keeps only `scheme://host[:port]` (a pasted room link's key is dropped and never printed). Without a console it refuses to start. Mouse and keyboard can do anything the sharer can (including clicking Allow for others): the prompt says so.
    - **Versions**: the tab ↔ app messages have their own `AGENT_PROTOCOL_VERSION` and fingerprint test (`protocol/src/agent.rs`); room messages and input packets are in `PROTOCOL_VERSION`.
 
+10. **Forwarded Services (Phase 19, dchat-host on both sides)**:
+   - **What it is**: `protocol::tunnel`, part of both wire fingerprints. A member lets others use one TCP port of a service on their computer or network. The sharer's dchat-host connects to the service, the viewer's listens on a random `127.0.0.1` port; each TCP connection is a stream of frames (`Open`/`Data`/`Close`/`Window`) app ↔ tab (binary WebSocket messages, `Frame::encode_agent`, a `chan` per member and service) ↔ the two members' direct link (`tunnel` data channel, ordered and reliable) ↔ tab ↔ app. Never relayed, never in the chat log, nothing stored or logged.
+   - **Targets live in dchat-host only**: `--forward [label=]host:port` (up to `MAX_SERVICES`, 4). A tab can only name a service by its index (`TabToAgent::Forward { chan, service }`); the app connects nowhere else, and a listen chan never connects anywhere (`Open` from the tab is ignored on it). The room is told labels (`ServiceStatus`, gossiped, replayed to new neighbors, `seq` per sharer, checked by `valid_services`), never `target`, which only the sharer's own tab shows.
+   - **Who gets in** (`ServiceBoard`, the sharer's tab): ask-first by default: `ServiceRequest` waits for the sharer's **Allow** click; a service the sharer opened to the room (a confirm with the plain warning) grants on request, later joiners included. Switching back to ask-first keeps who is in; opening lets in those waiting. At most `MAX_SERVICE_USERS` (8) per service (`Full`), a place lapses after `SERVICE_IDLE_MS` without a stream, **Block** shuts a member out of every service until unblocked (carried across rekeys). `ServiceRequest`/`ServiceGrant`/`ServiceRelease` are direct-only; an unasked grant is given straight back.
+   - **Frames**: sealed with the room key and an AAD binding the packet counter, sender and recipient (`seal_frame`; the receiver accepts only the next counter, counters restart with the link). The service byte's high bit says which way a frame travels, so two members can use each other's services. The sharer's tab passes a member's frames to the app only while the board allows them and only for streams they opened (`StreamSet`, at most `MAX_STREAMS`, 64); a refused `Open` is answered with `Close`. The viewer's tab passes frames only for a service it holds as `Ready`.
+   - **Flow control** is end to end between the two apps: a sender holds at most `STREAM_WINDOW` unconfirmed bytes per direction (`SendCredit`), frames carry at most `MAX_PAYLOAD`, the receiver confirms a quarter window at a time (`ReceiveWindow`); a stream that overruns its window or confirms more than was sent is closed. Tunnel frames don't count against dchat-host's 500 messages/s input budget.
+   - **When it ends**: a grant ends with **Remove**, **Block**, **Stop sharing**, the member's release, idle expiry, the direct link (`on_tunnel_peer_lost`), the session (`end_tunnel`, so a rekey too: the service is shared again in the new room through `SessionCarry.services`, members ask or connect again) and the app link. dchat-host closes every forwarded connection and listening port on `CloseChan`, `Bye`, a new pairing, socket loss and every stop path (`AgentState::stop`). A resumed app link shares again what was shared; a new pairing starts with nothing shared.
+   - **Not protected, by design**: whoever is let in can do whatever the service allows (the prompts say so); the viewer's loopback port is reachable by other local programs and by web pages in that browser while connected (a raw tunnel can't check `Host` or `Origin`).
+
 ---
 
 ## 2. Repository Layout
@@ -125,6 +134,7 @@ dchat/
 │   │       ├── succession.rs   # Admin succession: seniority (FirstSeen), maintainer, heir, grants, the 15 s takeover (pure, unit-tested)
 │   │       ├── room.rs         # Roster, link graph, gossip routing, next hop for routed handshakes, member/voice/video cap eviction, RoomParams (pure, unit-tested)
 │   │       ├── routing.rs      # Routed handshakes: per-author forwarding budget (pure, unit-tested)
+│   │       ├── tunnel.rs       # Forwarded services: frames, sealed packets, limits, ServiceBoard (ask-first / open, block, idle), StreamSet, flow-control windows, chans (pure, unit-tested)
 │   │       ├── transfer.rs     # Parallel file transfer: reorder buffer, send window, acknowledgement pace, rate meter, LinkGrowth (pure, unit-tested)
 │   │       ├── version.rs      # PROTOCOL_VERSION, versioned relay signals, wire-format fingerprint test
 │   │       ├── video.rs        # Video quality presets (local only): capture and sender targets, bitrate/scale math, codec ladder, WebCodecs adapter (unit-tested)
@@ -149,9 +159,10 @@ dchat/
 │   │   │   ├── keymap.rs       # DomCode → evdev and Windows scan codes (exhaustive, unit-tested)
 │   │   │   ├── pad_map.rs      # Standard pad state → XInput report (ViGEm) and xpad evdev events (uinput), unit-tested
 │   │   │   ├── monitors/       # Monitor layout: X11 RandR (also through XWayland), Windows EnumDisplayMonitors (physical pixels)
+│   │   │   ├── tunnel.rs       # Forwarded services: --forward targets, forward chans (connect to the service) and listen chans (loopback port), per-stream windows, closed on every stop path
 │   │   │   ├── stop.rs         # Global stop shortcut Ctrl+Alt+Shift+Q (Windows, X11; reported unavailable on Wayland)
 │   │   │   └── config.rs, status.rs, lib.rs, main.rs
-│   │   └── tests/              # agent.rs (WebSockets + recording injector), uinput.rs (real devices where /dev/uinput is writable)
+│   │   └── tests/              # agent.rs (WebSockets + recording injector; forwarded connections through two apps and an echo service), uinput.rs (real devices where /dev/uinput is writable)
 │   ├── server/                 # Axum dev server: static files + dev TLS + dchat-relay at /nostr
 │   │   └── src/
 │   │       ├── main.rs         # CLI args, LAN IP detection, QR code banner, /nostr (crates/relay) & /ws routing
@@ -186,6 +197,7 @@ dchat/
 │           ├── remote_input.rs # Viewer capture over a shared screen: pointer (letterbox-aware, sent at once, 4 ms spacing), keys, wheel, heartbeat
 │           ├── staging.rs      # Files waiting to be sent (up to 10): previews made from the file (thumbnail, size, length), photo location warning and removal, drop and paste helpers
 │           ├── voice_mp3.rs    # Voice MP3: streaming windowed-sinc resampler to 24 kHz, rusty_mp3 encoder at 48 kbps (unit-tested, decoded back)
+│           ├── services.rs     # Forwarded services in the UI: the 🔌 panel (offers, what this computer can share, who is connected, blocked), the sharer's Allow / Deny / Block prompt
 │           ├── stats.rs        # On-demand tile stats (getStats deltas, requestVideoFrameCallback); no addresses shown, nothing stored
 │           ├── session/
 │           │   ├── mod.rs      # RoomSession: mesh orchestration, signed gossip, roster, caps, away members and the wake after a pause (link checks), e2e hooks
@@ -194,6 +206,7 @@ dchat/
 │           │   ├── extras.rs   # Typing, reactions, edit/delete, ECDH-sealed DMs (waiting in RAM for an away member), @mention detection
 │           │   ├── file_links.rs # Extra file links per member: dial/answer over the main link, routes, loss count, idle close, test hooks
 │           │   ├── files.rs    # Room-wide file cards, per-requester pulls, upload queue, chunk I/O over every route (window, acknowledgements, resend on link loss, growth), reorder on receipt, pause and resume from the first missing chunk, in-memory downloads folded into one Blob, iOS Save (share sheet)
+│           │   ├── tunnel.rs   # Forwarded services: sharing and modes, requests and grants, chans to dchat-host, sealed frames over the link's tunnel channel, gates, idle expiry, carry across rekeys
 │           │   ├── folders.rs  # Shared folders: the card, listings answered one at a time per member, files served under their ids, browsing (one directory, pages), withdrawal, carry across rekeys
 │           │   ├── history.rs  # The timeline from the chat log: live and synced messages, edits, deletions, reactions, file cards, names; history placed by time
 │           │   ├── succession.rs # Admin succession: heir handover (deferred past our own Hello), takeover, Make admin, adminKeyState hook
@@ -204,7 +217,7 @@ dchat/
 │           │   └── lounge.rs   # Voice lounge: seats, per-link senders, voice/video caps, speaking, controls
 │           └── state.rs        # UI types, device choice and picker lists (unit-tested), URL fragment helpers (create room, invite/admin links), relays
 ├── e2e/                        # Playwright automated multi-peer end-to-end tests
-│   ├── playwright.config.js    # Starts the dev server (serves crates/client/dist-e2e) and a recording dchat-host on port 7499
+│   ├── playwright.config.js    # Starts the dev server (serves crates/client/dist-e2e) and two recording dchat-hosts: port 7499 (may forward the dev server as "Dev site") and port 7498
 │   └── tests/
 │       ├── helpers.js          # createRoom / joinRoom / memberRow helpers shared by specs
 │       ├── group_chat.spec.js  # 3-member mesh, fan-out, caps + admin seat, relayed text without a direct link
@@ -236,6 +249,7 @@ dchat/
 │       ├── attach_drop.spec.js # Drag and drop (overlay, several files, one card each, caption on the first), 10-file cap, text drags and stray drops, pasted screenshots, no drop while recording
 │       ├── file_sharing.spec.js# Room-wide file cards: parallel pulls, withdraw, cancel and retry, upload queue, unreachable sender, sender leaving; file links (chunks spread and reordered byte-exact, lost link resent, growth and the settings cap)
 │       ├── folder_sharing.spec.js # Shared folders: staged chip, one card, browse (directories first, nothing hidden), per-file download byte-exact, late joiner, stop sharing, pages of 200, picture opened from its name (no SVG), live handle (new and changed files), dropped folder, kept across a rotate, gone with its sharer
+│       ├── service_forwarding.spec.js # Forwarded services through two dchat-hosts: ask-first (request, allow, deny, remove), byte-exact pages and a multi-megabyte asset on the local port, label only for the room, open to the room (confirm, late joiner, back to ask-first), block and unblock, ended by stop sharing, the app stopping and the member leaving, kept shared across a rotate
 │       ├── ios_save.spec.js    # iPhone user agent + stubbed share sheet: no download unasked, 💾 Save shares exact bytes, closed sheet keeps Save, download fallback, survives a rotated link, 20 MB byte-exact
 │       ├── audio_settings.spec.js # Mic processing checkboxes, live track swap in voice, carry-over, reload reset
 │       ├── devices.spec.js     # Mic/speaker/camera pickers (two fake cameras): live mic swap keeping the mute, camera switch keeping the preset, 🔄 to the next camera, setSinkId, missing device fallback, RAM only
@@ -384,11 +398,18 @@ dchat/
   - Known limits: relays still see the introducers (admins whenever present), every newcomer and returner, and members answering a knock; a split room heals within the next safety beacon (45–75 s) unless one side picked new introducers; a newcomer the introducers can't reach waits about 20–40 s for a knock; per-event relay keys were left out (a relay groups a connection's events anyway).
 
 - **Phase 18: Shared folders (Completed)**
-  - Why: sharing a tree of files meant one card per file (10 at a time). A folder is now one card that members explore, pulling only what they want. Forwarding a local service (`ip:port`, e.g. a web UI) through dchat-host was designed alongside and is the next phase; a tab can't do it alone (no TCP sockets, and a forwarded web app can't safely run in dchat's origin).
+  - Why: sharing a tree of files meant one card per file (10 at a time). A folder is now one card that members explore, pulling only what they want. Forwarding a local service (`ip:port`, e.g. a web UI) through dchat-host was designed alongside and became Phase 19; a tab can't do it alone (no TCP sockets, and a forwarded web app can't safely run in dchat's origin).
   - Protocol v11: `FileOffer.folder`, `FolderList`, `FolderPage`, `protocol::folder` (see the invariant above).
   - UI: **📁** next to 📎 (hidden where the browser can't hand over a folder, most phones), or drop a folder on the room; it waits as a chip with its file count and total size, up to 4 at once, one card each. Others get **Browse**: a browser over the room with breadcrumbs, ↻, *Show more* past 200 entries, and each file's row using the file cards' own status and buttons (`file_actions`: Download, progress, Cancel, Download again, 💾 Save on iOS). Pictures, videos and audio open from their name under the media cards' rules (`preview_of`, `HeldMedia`, the fullscreen viewer; never SVG). The sharer's card has **Stop sharing**.
   - Statuses of files pulled from a folder live in the app-level `folder_status` map (they have no chat row); `set_file_status` routes by `is_folder_file`.
   - Known limits: no whole-folder download or zip, no search, no thumbnails in listings; a snapshot doesn't see later changes (a changed file fails to read); browsing needs a direct link to the sharer and ends when they leave; a rekey closes an open browser and forgets which files were already downloaded; the sharer's card doesn't show who is downloading what; synthetic tests can't drive the real folder picker (the live source is tested on an origin-private directory, the drop on stub entries).
+
+- **Phase 19: Forwarded services (Completed)**
+  - Why: members wanted to use what runs on someone's computer (ComfyUI on a port, a dashboard, a device's web page) without exposing it to the internet. A tab can't open TCP connections and a forwarded web app can't safely run in dchat's origin, so both ends use dchat-host: the same binary and pairing, no voice seat needed.
+  - Protocol v12 (`ServiceStatus`, `ServiceRequest`, `ServiceGrant`, `ServiceRelease`, the `tunnel` channel and its sealed frames) and agent protocol v2 (`Forward`, `Listen`, `CloseChan`, `Listening`, `ChanClosed`, binary frames, `AgentCaps.services`): see the invariant above.
+  - UI: **🔌** in the top bar (hidden on small screens while there is nothing to show) opens the panel: *Shared by others* (Request access / Connect, the local `http://127.0.0.1:port` link, Disconnect), *From this computer* (Share with the room, the *Open to the room* box with its confirm, Stop sharing, connected members with Remove / Block), *Blocked members*. Requests show as a prompt (Allow / Deny / Block) with the same chime as a mention. The app dialog is reachable from the panel (**Connect dchat-host**).
+  - dchat-host: `--forward [label=]host:port` (repeatable, `DCHAT_HOST_FORWARD`), printed at start with the warning; Linux and Windows.
+  - Known limits: one TCP port per service (no FTP data ports, no UDP); no phones and nobody without the app; the speed of one data channel; a hostile page in the viewer's browser can reach the local port while connected; dchat adds no login to the service; targets can't be added without restarting dchat-host (no prompt for them yet); both tabs relay every byte, so a throttled background tab slows the service.
 
 - **Phase 15: Media previews & voice messages (Completed)**
   - Protocol v8: `FileOffer.media` (`protocol::media`), validated alike by every member (`RoomBody::is_well_formed`, the chat log's `Ignored::Malformed`).
@@ -493,5 +514,6 @@ When writing or reviewing code, check off every item:
 - [ ] Media previews: only `preview_type`'s allow-list (never SVG) is shown inline, from a Blob built with the allow-listed type; thumbnails come only from a valid `MediaInfo` (WebP/JPEG `data:` URL in `<img>`); `FileOffer.media` is validated by `RoomBody::is_well_formed` before showing or logging; loaded media lives only in `HeldMedia` (RAM, budgeted, cleared on the removed screen) and object URLs are revoked when released.
 - [ ] Voice recordings stay in RAM (no storage, no automatic download), are sent only from the review (➤), and the microphone track is stopped when recording ends or is cancelled; the lounge mic mute is restored as it was.
 - [ ] Dropped and pasted files only join the staged list (≤ 10); a drop anywhere in the room is `preventDefault`ed so the browser never navigates away from the room.
+- [ ] Forwarded services: dchat-host connects only to its `--forward` targets and listens only on `127.0.0.1`; the room sees labels, never addresses; nobody is allowed without the sharer's click unless that service was opened to the room (after the confirm); frames are accepted only from the link's own remote, sealed with the tunnel AAD and the next counter, passed on only for an allowed member's opened streams (sharer) or a service held as ready (viewer); service traffic is never relayed, logged or stored; every grant ends with its link, session and app pairing, and every stop path of dchat-host closes all forwarded connections and ports.
 - [ ] Shared folders: listings are direct-only (`FolderList`/`FolderPage`), never logged or relayed; the sharer lists only paths `protocol::folder::path_segments` accepts and never a name starting with `.`; a page is taken only as the answer to our last request to that author, after `is_well_formed`; a listed file id never replaces a card, another member's offer or our own file; folders are opened read-only and nothing of them is copied or stored.
 - [ ] Links from outside the page (paste box, `launchQueue`) use only their fragment, via `FragmentParams::from_link` and `state::join_link`; leaving a live room for one asks first; the manifest has no `protocol_handlers`, and the Service Worker precaches only fixed-name app files (manifest, icons).

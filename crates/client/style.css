@@ -2891,3 +2891,101 @@ button.folder-entry-open {
 .folder-more {
   align-self: center;
 }
+
+/* Forwarded services (🔌) */
+.services-modal {
+  max-width: 520px;
+  text-align: start;
+}
+
+.services-heading {
+  margin: 16px 0 8px;
+  font-size: 0.85rem;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.service-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.service-row {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.03);
+}
+
+.service-head,
+.service-actions,
+.service-user {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.service-actions {
+  margin-top: 8px;
+}
+
+.service-label {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.service-by,
+.service-count,
+.service-note,
+.service-target {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.service-target {
+  font-family: ui-monospace, monospace;
+}
+
+.service-mode[data-open="true"] {
+  color: #fcd34d;
+  background-color: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.service-link {
+  font-family: ui-monospace, monospace;
+  font-size: 0.9rem;
+}
+
+.service-users:empty {
+  display: none;
+}
+
+.service-users {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.service-user-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+
+.service-open-check {
+  flex: 1;
+  min-width: 200px;
+  margin: 0;
+}
+
+@media (max-width: 640px) {
+  .services-btn[data-empty="true"] {
+    display: none;
+  }
+}

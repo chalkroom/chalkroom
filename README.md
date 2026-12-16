@@ -29,6 +29,7 @@ All chat state, keys, and message history reside strictly in WebAssembly linear 
 
 * **Encrypted P2P File Sharing**: Files are posted to the room as cards, and each member pulls the file straight from the sender over their own direct link, in 64 KB chunks each sealed with ChaCha20-Poly1305 (header authenticated too). The sender uploads to two members at once and queues the rest; cards show progress and speed, with cancel and withdraw. Downloads stream to disk where the browser allows it (File System Access API) or are saved from memory; on iPhone and iPad, 💾 Save opens the share sheet. Files are never stored on a server, and a transfer stops if the sender leaves.
 * **Shared Folders**: Share a whole folder as one card. The others browse it, directory by directory, and download or open single files straight from your device. Read-only, nothing is uploaded anywhere, and hidden files (names starting with a dot) are never listed.
+* **Forwarded Services**: Let members use something that runs on your computer or network, such as a web interface on some port (ComfyUI, a dashboard, a NAS page), through the `dchat-host` app on both sides. You choose per service: each member asks and you allow them, or it is open to everyone in the room. Encrypted over your direct link, never through a server.
 * **Parallel File Connections (experiment)**: Uploads add extra WebRTC connections to the downloader while each one raises the speed, up to a cap set in ⚙️ Settings, for internet links where one connection can't fill the line.
 * **Photos, Videos and Audio in the Chat**: Pictures, GIFs, videos and audio files show right in the conversation, WhatsApp-style: small ones load by themselves once on screen, larger ones on a tap, and a tap on a picture opens it fullscreen. **⬇️ Download** still saves the file, from the copy already in memory. Drag files onto the room or paste a screenshot to attach them, several at a time; a photo that records where it was taken says so, with a one-tap **Remove location**.
 * **Voice Messages**: Tap 🎤 (or hold it) to record from your microphone, listen back, then send or discard. Every browser records MP3, which every browser and phone plays. The recording stays on your device, in memory, and members pull it from you like any shared file.
@@ -183,6 +184,23 @@ While you share your **entire screen** in the lounge, you can let someone else u
 6. **Stopping**: **Ctrl+Alt+Shift+Q** anywhere on the shared computer (Windows and X11 desktops), **⛔ Stop control** in the lounge bar, the **✕** next to a member, or Enter / Ctrl+C in dchat-host's terminal. Control also ends when you stop sharing, leave voice, or the app disconnects, and everything held down is released.
 
 Security: dchat-host only listens on `127.0.0.1`, only accepts your dchat site, and pairs only with someone who types its code (both sides prove they know it). Your tab forwards input only from the person you allowed, and the app checks that again. Mouse and keyboard give full use of your computer, including allowing others: only allow people you trust.
+
+### Sharing a Service (a port on your computer or network)
+
+Have something running on a port, say ComfyUI at `127.0.0.1:8188` or a web page on a device in your network, and want the people in the room to use it? Browsers can't open network connections of their own, so this goes through the companion app, **`dchat-host`**, on **both** computers: yours connects to the service, theirs offers it on a local address in their browser. Linux and Windows; phones can't take part.
+
+1. **Start dchat-host with what it may forward**: `dchat-host --forward ComfyUI=127.0.0.1:8188` (repeat `--forward` for up to 4 services; the name before `=` is what the room sees). Nothing else on your computer or network can be reached through it, and nothing is shared yet.
+2. **Connect it**: tap **🔌** in the room's top bar, **Connect dchat-host**, type the code and **Connect** (no voice seat needed).
+3. **Share**: in **🔌**, under *From this computer*, tap **Share with the room**. The room sees the name, never the address.
+4. **Choose who gets in**, per service, and change it whenever you like:
+   - **Ask first** (the default): a member taps **Request access**, you get a prompt with **Allow**, **Deny** and **Block**. Nobody gets in without your click, and someone whose connection to you dropped has to ask again.
+   - **Open to the room**: tick the box and confirm. Anyone in the room, including people who join later, gets in with **Connect**, without asking. Unticking it keeps those already connected and makes everyone else ask.
+5. **Using it** (the other side): start `dchat-host` (no `--forward` needed), connect it from **🔌**, then **Request access** or **Connect**. A link like `http://127.0.0.1:41234` appears: open it in your browser, or point any program at that address. It works only on your computer, and only while you stay connected.
+6. **Stopping**: **Stop sharing**, **Remove** or **Block** next to a member (blocked members can't ask again until you unblock them), disconnecting the app, or any way of stopping dchat-host (Ctrl+Alt+Shift+Q, Enter, Ctrl+C). Access also ends when the direct connection to that member drops, when the admin rotates the link (the service stays shared; members connect again), and after 10 minutes without an open connection.
+
+Limits: up to 4 services per member, 8 members per service, 64 connections per member. One TCP port per service (web interfaces, including their WebSockets, work; FTP, which opens extra ports, and UDP don't). Speed is that of one WebRTC data channel between the two of you.
+
+Security: **whoever you let in can do whatever the service lets them do.** Many tools have no login and trust everyone who can reach them; with ComfyUI and similar tools that includes running code on your computer. Share only with people you trust, and think twice before opening a service to the room: anyone who has the room link (and password) can then use it. dchat forwards the connection as it is and adds no login of its own. On the using side, the local address is reachable by any program on that computer, and by web pages open in its browser, for as long as it is connected.
 
 ### Installing dchat as an App
 
