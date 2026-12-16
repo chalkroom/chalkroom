@@ -18,7 +18,7 @@ test('UI localization, dynamic language switching, RTL for Arabic, and zero pers
 
   // Check English strings
   await expect(page.locator('header .btn-secondary')).toContainText('Scan QR');
-  await expect(page.locator('header .btn-danger')).toContainText('Wipe Session');
+  await expect(page.locator('#wipe-session-btn')).toContainText('Wipe Session');
   await expect(page.locator('.empty-state h3')).toContainText('Ephemeral P2P Encrypted Session');
   await expect(page.locator('.security-checklist')).toContainText('256-bit ChaCha20-Poly1305 E2EE Text');
 
@@ -31,7 +31,7 @@ test('UI localization, dynamic language switching, RTL for Arabic, and zero pers
   // 2. Switch to Spanish (es)
   await langSelect.selectOption('es');
   await expect(page.locator('header .btn-secondary')).toContainText('Escanear QR');
-  await expect(page.locator('header .btn-danger')).toContainText('Borrar sesión');
+  await expect(page.locator('#wipe-session-btn')).toContainText('Borrar sesión');
   await expect(page.locator('.empty-state h3')).toContainText('Sesión efímera cifrada P2P');
   await expect(page.locator('.security-checklist')).toContainText('Texto E2EE ChaCha20-Poly1305 de 256 bits');
 
@@ -43,7 +43,7 @@ test('UI localization, dynamic language switching, RTL for Arabic, and zero pers
   // 3. Switch to Arabic (ar) - Verify Right-to-Left (RTL) mode
   await langSelect.selectOption('ar');
   await expect(page.locator('header .btn-secondary')).toContainText('مسح رمز QR');
-  await expect(page.locator('header .btn-danger')).toContainText('مسح الجلسة');
+  await expect(page.locator('#wipe-session-btn')).toContainText('مسح الجلسة');
   await expect(page.locator('.empty-state h3')).toContainText('جلسة P2P مشفرة سريعة الزوال');
 
   const arDir = await page.getAttribute('html', 'dir');
@@ -54,7 +54,7 @@ test('UI localization, dynamic language switching, RTL for Arabic, and zero pers
   // 4. Switch to Chinese Simplified (zh) - Verify returns to LTR
   await langSelect.selectOption('zh');
   await expect(page.locator('header .btn-secondary')).toContainText('扫描二维码');
-  await expect(page.locator('header .btn-danger')).toContainText('清除会话');
+  await expect(page.locator('#wipe-session-btn')).toContainText('清除会话');
   await expect(page.locator('.empty-state h3')).toContainText('临时点对点端到端加密会话');
 
   const zhDir = await page.getAttribute('html', 'dir');

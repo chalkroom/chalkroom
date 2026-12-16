@@ -23,7 +23,7 @@ async function room(browser, names) {
 
 /** Leave cleanly (💥 Wipe Session): the others see it at once. */
 async function wipe(member) {
-  await member.page.locator('header .btn-danger').click();
+  await member.page.locator('#wipe-session-btn').click();
   await member.context.close();
 }
 
