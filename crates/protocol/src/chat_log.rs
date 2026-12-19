@@ -449,6 +449,30 @@ impl ChatLog {
         Merge::Added(effects)
     }
 
+    /// Disappearing messages: drop every thread sent before `cutoff` (ms) and never take
+    /// one back. Returns the messages and file cards that went (their targets), oldest first.
+    /// Every member applies the same lifetime, each on its own clock.
+    pub fn expire(&mut self, cutoff: u64) -> Vec<String> {
+        let mut gone = Vec::new();
+        while let Some(key) = self.threads.keys().next().cloned() {
+            if key.0 >= cutoff {
+                break;
+            }
+            if let Some(Thread::Root { target, .. }) = self.threads.get(&key) {
+                gone.push(target.clone());
+            }
+            self.remove_thread(&key, false);
+        }
+        if cutoff > 0 {
+            // Above every id of that millisecond: ids are at most `MAX_ID_CHARS` long.
+            let floor = (cutoff - 1, char::MAX.to_string().repeat(MAX_ID_CHARS + 1));
+            if self.horizon.as_ref().is_none_or(|h| floor > *h) {
+                self.horizon = Some(floor);
+            }
+        }
+        gone
+    }
+
     /// Drop the oldest threads until the log fits its budget.
     fn evict(&mut self) {
         while self.bytes > self.budget {
@@ -1256,6 +1280,36 @@ mod tests {
             assert_eq!(log.roots(), reference.roots());
             assert_eq!(log.horizon(), reference.horizon());
         }
+    }
+
+    #[test]
+    fn test_expired_messages_go_and_never_come_back() {
+        let mut log = ChatLog::new();
+        merge_all(&mut log, &[
+            chat("m1", "ana", 1_000, "old"),
+            react("r1", "bo", 5_000, "m1", "👍", true),
+            offer("o1", "ana", 2_000, "f1"),
+            chat("m2", "bo", 3_000, "kept"),
+            delete("d0", "ana", 1_500, "m0"),
+        ]);
+        assert!(log.expire(0).is_empty());
+        assert_eq!(log.expire(3_000), vec!["m1".to_string(), "f1".to_string()]);
+        // The thread goes whole (its later reaction too), and so does an old tombstone.
+        assert!(!log.contains("m1") && !log.contains("r1") && !log.contains("o1") && !log.contains("d0"));
+        assert!(log.contains("m2"));
+        assert_eq!(log.len(), 1);
+        // Nothing from before the cutoff is taken back, from a sync or a late sender.
+        assert_eq!(log.merge(&chat("m1", "ana", 1_000, "old"), NOW), Merge::Ignored(Ignored::BelowHorizon));
+        assert_eq!(log.merge(&chat("late", "cy", 2_999, "late"), NOW), Merge::Ignored(Ignored::BelowHorizon));
+        assert!(matches!(log.merge(&chat("m3", "cy", 3_000, "on time"), NOW), Merge::Added(_)));
+        // The same log whichever order the clock and the messages came in.
+        let mut other = ChatLog::new();
+        other.expire(3_000);
+        merge_all(&mut other, &[chat("m3", "cy", 3_000, "on time"), chat("m1", "ana", 1_000, "old"), chat("m2", "bo", 3_000, "kept")]);
+        assert_eq!(snapshot(&log), snapshot(&other));
+        // A cutoff never moves back.
+        log.expire(2_000);
+        assert_eq!(log.horizon(), Some(2_999));
     }
 
     #[test]

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 15;
+pub const PROTOCOL_VERSION: u32 = 16;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -103,7 +103,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (15, "a4fd3f11b9462552d588b570639f164f303af524cdfbb6e4979bcf85b51de148");
+    const RECORDED: (u32, &str) = (16, "4b28339f3efd4e4a1f940509611442b5c5b2ecb2adca5421a012f19c08199a47");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -421,6 +421,13 @@ mod tests {
             crate::mirror::MAX_FILE_ID_CHARS,
             crate::mirror::HASH_HEX_CHARS,
             hasher.finish()
+        ));
+        // Verify a member: the code two members compare. Disappearing messages: the limits.
+        wire.push(format!(
+            "{:?} {} {}",
+            crate::verify::safety_code("adm", "a", "b"),
+            crate::room::MIN_TTL_SECS,
+            crate::room::MAX_TTL_SECS
         ));
         // Shared folders: what a listing may hold and name.
         wire.push(format!(

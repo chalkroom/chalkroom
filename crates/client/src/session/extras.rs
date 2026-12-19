@@ -151,6 +151,7 @@ impl RoomSession {
             time: current_time_string(),
             notice: false,
             delivery: DmDelivery::Sent,
+            at: js_sys::Date::now() as u64,
         });
         self.inner.signals.dm_unread.update(|unread| *unread.entry(author.to_string()).or_default() += 1);
         true
@@ -190,6 +191,7 @@ impl RoomSession {
             time: current_time_string(),
             notice: false,
             delivery,
+            at: js_sys::Date::now() as u64,
         });
         Ok(())
     }
@@ -264,6 +266,7 @@ impl RoomSession {
             time: current_time_string(),
             notice: true,
             delivery: DmDelivery::Sent,
+            at: js_sys::Date::now() as u64,
         });
     }
 }

@@ -90,6 +90,27 @@ pub struct MeshUi {
     pub introducers: Vec<String>,
 }
 
+/// Message lifetimes offered when creating a room, in seconds (0 = messages stay).
+pub const TTL_CHOICES: [u64; 6] = [0, 300, 3_600, 28_800, 86_400, 604_800];
+
+/// A lifetime in words short enough for a badge: "5 min", "8 h", "7 d".
+pub fn ttl_label(secs: u64) -> String {
+    match secs {
+        s if s >= 86_400 && s % 86_400 == 0 => format!("{} d", s / 86_400),
+        s if s >= 3_600 && s % 3_600 == 0 => format!("{} h", s / 3_600),
+        s if s >= 60 && s % 60 == 0 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
+/// Members this tab's person verified (their session pubkeys), and the one whose code is
+/// on screen. RAM only: a member who reloads is a new identity and unverified again.
+#[derive(Clone, Copy)]
+pub struct Verify {
+    pub verified: leptos::prelude::RwSignal<std::collections::HashSet<String>>,
+    pub target: leptos::prelude::RwSignal<Option<String>>,
+}
+
 /// Browser-native microphone processing requested via getUserMedia constraints.
 /// Held in RAM only; resets to all-on on reload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -306,6 +327,8 @@ pub struct RoomCaps {
     pub password: bool,
     /// A waiting room: the invite link only lets people ask, an admin lets them in (`ask`).
     pub ask: bool,
+    /// Disappearing messages: how long each message lives, in seconds (`ttl`).
+    pub ttl_secs: Option<u64>,
     pub relays: Option<String>,
 }
 
@@ -399,6 +422,33 @@ pub struct FolderView {
     /// The sharer has no such directory (any more).
     pub missing: bool,
 }
+
+/// How far the download of a folder as a zip is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZipPhase {
+    /// Reading the folder's directories.
+    Listing,
+    Downloading,
+    /// iOS: the archive is in RAM and waits for a tap on Save.
+    ReadyToSave,
+    Done,
+    Failed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderZipUi {
+    pub folder_id: String,
+    pub phase: ZipPhase,
+    pub files_done: u32,
+    pub files_total: u32,
+    pub percent: u8,
+    /// Files that could not be downloaded and are not in the archive.
+    pub skipped: u32,
+}
+
+/// The zip download under way, as context for folder cards and the folder browser.
+#[derive(Clone, Copy)]
+pub struct FolderZip(pub leptos::prelude::RwSignal<Option<FolderZipUi>>);
 
 /// Members that announced a verified copy of each file card (`protocol::mirror`), by file
 /// id: provided as context, so every card's Download follows it.
@@ -531,6 +581,8 @@ pub struct DmUi {
     /// "The other member left" marker (text holds their name).
     pub notice: bool,
     pub delivery: DmDelivery,
+    /// When this tab sent or received it (ms): disappearing messages count from here.
+    pub at: u64,
 }
 
 /// Where one of our DMs is.
@@ -612,6 +664,10 @@ pub fn create_room(caps: RoomCaps) -> Result<(), String> {
         params.set("ask", "1");
     } else {
         params.remove("ask");
+    }
+    match caps.ttl_secs {
+        Some(secs) => params.set("ttl", &secs.to_string()),
+        None => params.remove("ttl"),
     }
     // History is always on now; links from older builds may still carry `hist`.
     params.remove("hist");

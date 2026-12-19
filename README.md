@@ -110,6 +110,9 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 - **Private messages**: ✉️ next to a member opens a private chat. Messages are sealed with a key only the two of you can derive (ECDH between your session keys). With a direct link they travel only over that link; otherwise other members relay them without being able to read them or see whom they are for. The conversation ends when either of you leaves, because session keys are per tab.
 - **@mentions**: write `@Name` and that member sees the message highlighted, hears a short chime and, if the tab is in the background, gets a `(n)` badge in the tab title (and on the app icon when dchat is installed).
 
+- **Verify a member**: 🔐 next to a member shows seven pictures made from both of your session keys and the room. Ask them to open the same dialog for you and read theirs aloud, in voice or over another channel you trust (not in the chat itself). Same pictures in the same order: the name on your screen really is the person you are talking to, and not someone else who got the link and took that name. **They match** marks the member with ✓ on your screen only; nothing is sent. The mark lasts until either of you reloads (a reload is a new identity) and survives a kick or **🔄 New Link**.
+- **Disappearing messages**: when creating a room, pick how long messages live (5 minutes to 7 days; off by default). The room shows ⏳ with the time. Every member's tab then drops each message, file card and private message that long after it was sent, stops serving the file, and stops handing the message to newcomers, so someone who joins later never receives it. It can't be changed for a room afterwards. It is enforced by unmodified clients on their own clocks: anyone present can copy what they see, and a modified app could keep its copy.
+
 ### Voice Lounge
 
 Each room has one drop-in voice lounge. Nobody is rung:
@@ -155,6 +158,7 @@ Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits
 - Nothing is copied when you share: your browser reads a file only when someone pulls it, and only the card (folder name, file count, total size) joins the room's history. The list of files is sent only to a member who opens the folder, directly, one directory at a time.
 - **Read-only.** Nobody can add, change or delete anything in your folder.
 - **Hidden files stay hidden.** Files and directories whose name starts with a dot (`.git`, `.env`, `.ssh`) are never listed and can't be asked for.
+- **⬇ Zip** next to Browse (and inside the folder window) downloads the whole folder as one `.zip`: dchat reads every directory, then pulls the files one after another into the archive, with directories kept as they are. In Chrome, Edge and other Chromium browsers you pick where to save it and it is written straight to disk, whatever its size; elsewhere it is built in memory (up to 2 GB) and handed to your downloads. The card shows how far it is, with **Cancel**. A file that can't be downloaded is left out and counted (*2 could not be downloaded*); if the sharer stops sharing or leaves midway, you keep a valid zip of what had arrived. Files are stored uncompressed.
 - In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it.
 - **Stop sharing** on your card ends it for everyone, downloads in progress included. It also ends when you leave or reload.
 - Most phones can't pick a folder to share (📁 is hidden there), but they can browse and download from one.
@@ -243,6 +247,7 @@ Everything after `#` stays in the browser and is never sent to any server.
 | `hideip` | `hideip=1` | Connect only through TURN, so members never see each other's IP addresses (needs a TURN server) |
 | `pw` | `pw=q8Zt…` | Password room: random salt; the room key also needs the password, which is never in the link |
 | `ask` | `ask=1` | Waiting room: the link only lets people ask; an admin lets each one in |
+| `ttl` | `ttl=3600` | Disappearing messages: every tab drops each message and file this many seconds after it was sent (10 seconds to 366 days) |
 
 ### When Members Can't Connect Directly (NAT)
 

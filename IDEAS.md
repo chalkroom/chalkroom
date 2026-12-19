@@ -2,21 +2,18 @@
 
 Feature ideas not yet planned. Each must keep the invariants in `AGENTS.md` (RAM only, no server in the path, rules enforced by honest clients).
 
-Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24).
+Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27).
 
 ## Closing known limits
 
 - **Media through a mutual member**: for pairs that can't link directly (the NAT limit), a member both can reach forwards their audio/video packets, sealed end to end with encoded transforms so the forwarder sees nothing. Calls without TURN.
-- **Whole-folder download**: a streaming zip written straight to disk with `showSaveFilePicker`, pulling the folder's files one by one.
 - **UDP in dchat-host**: forward UDP ports alongside TCP.
 - **Virtual LAN ("LAN party")**: dchat-host creates a virtual network interface and the mesh acts as a switch (Hamachi without a server).
 
 ## Privacy and security
 
-- **Disappearing messages**: a per-room TTL in the link, applied deterministically by the chat log.
 - **Room expiry**: `&exp=` in the link, after which every tab wipes itself.
 - **Rekey on leave**: rotate the room key automatically when someone leaves, so a former member can't read what follows.
-- **Verify a member**: a short emoji string derived from two session keys, read aloud in voice, to confirm that a name really is that key.
 - **Post-quantum seals**: hybrid ML-KEM + ECDH for DMs, grants and the admin secret (the room key is symmetric already).
 - **Relay-free pairing**: two phones exchange offer and answer as QR codes, for rooms with no relay at all.
 

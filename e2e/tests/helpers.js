@@ -34,12 +34,13 @@ export async function newMember(browser, label) {
 }
 
 /** Create a room from the lobby. Returns the creator's URL, which is the admin link. */
-export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask } = {}) {
+export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask, ttl } = {}) {
   await page.goto('/');
   await page.locator('#create-room-btn').waitFor();
   if (name !== undefined) await page.locator('#name-input').fill(name);
   if (hideIp) await page.locator('#hide-ip-checkbox').check();
   if (ask) await page.locator('#lobby-on').check();
+  if (ttl !== undefined) await page.locator('#ttl-select').selectOption(String(ttl));
   if (password !== undefined) {
     // Password rooms are opt-in: the box appears once this is ticked.
     await page.locator('#password-checkbox').check();

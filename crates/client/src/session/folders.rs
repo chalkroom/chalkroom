@@ -28,6 +28,10 @@ pub(super) struct Folders {
     /// Members whose listing is being read, and the request each sent meanwhile (only the
     /// newest is kept): one directory read at a time per member.
     lists: RefCell<HashMap<String, Option<ListRequest>>>,
+    /// The folder being downloaded as a zip (`folder_zip.rs`), one at a time; and whether
+    /// one is about to start (its save picker is open).
+    pub(super) zip: RefCell<Option<super::folder_zip::ZipJob>>,
+    pub(super) zip_starting: std::cell::Cell<bool>,
 }
 
 impl RoomSession {
@@ -69,6 +73,15 @@ impl RoomSession {
         self.stop_serving(&ids);
         self.publish(RoomBody::FileCancel { to: None, file_id: folder_id.to_string() });
         true
+    }
+
+    /// The folder's card ran out of time (disappearing messages): its files stop being
+    /// served, without a withdrawal (every member drops the card alike).
+    pub(super) fn expire_folder(&self, folder_id: &str) {
+        if let Some(folder) = self.inner.folders.shared.borrow_mut().remove(folder_id) {
+            self.inner.folders.file_folder.borrow_mut().retain(|_, f| f != folder_id);
+            self.stop_serving(&folder.file_ids());
+        }
     }
 
     pub(super) fn on_folder_list(&self, requester: &str, folder_id: &str, path: &str, from: u32) {
@@ -230,6 +243,7 @@ impl RoomSession {
 
     /// A page from `author`: taken only as the answer to what we asked them last.
     pub(super) fn on_folder_page(&self, author: &str, body: &RoomBody) {
+        self.on_zip_page(author, body);
         let RoomBody::FolderPage { folder_id, path, from, entries, next, .. } = body else {
             return;
         };
@@ -265,6 +279,7 @@ impl RoomSession {
 
     /// The author withdrew folder card `folder_id`: downloads from it stop, its browser closes.
     pub(super) fn on_folder_withdrawn(&self, folder_id: &str) {
+        self.end_zip_of(Some(folder_id), None);
         let files: Vec<String> =
             self.inner.folders.file_folder.borrow().iter().filter(|(_, f)| f.as_str() == folder_id).map(|(id, _)| id.clone()).collect();
         for file_id in files {
@@ -277,9 +292,15 @@ impl RoomSession {
 
     /// `author` is no longer in the room: a folder of theirs can't be browsed any more.
     pub(super) fn on_folder_author_gone(&self, author: &str) {
+        self.end_zip_of(None, Some(author));
         if self.inner.signals.folder_view.with_untracked(|v| v.as_ref().is_some_and(|v| v.author == author)) {
             self.close_folder();
         }
+    }
+
+    /// `file_id` is a file listed in folder `folder_id`.
+    pub(super) fn note_folder_file(&self, file_id: &str, folder_id: &str) {
+        self.inner.folders.file_folder.borrow_mut().insert(file_id.to_string(), folder_id.to_string());
     }
 
     /// Whether `file_id` is a file listed in a folder (its status shows in the browser, not

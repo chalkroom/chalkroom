@@ -3100,3 +3100,28 @@ circle.mesh-away { opacity: 0.6; }
   gap: 6px;
 }
 .lobby-choice legend { font-size: 0.8rem; color: var(--text-muted); padding: 0 4px; }
+
+/* Create form: a labelled select on one row. */
+.lobby-select-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 0.85rem; }
+
+/* Verify a member. */
+.verified-badge { color: #34d399; font-weight: 700; margin-inline-start: 4px; }
+.verify-modal { max-width: 460px; width: 100%; }
+.verify-code {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+  font-size: 2.1rem;
+  padding: 16px 8px;
+  margin: 10px 0;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  flex-wrap: wrap;
+}
+.verify-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.verify-actions .btn { flex: 1; }
+
+/* Shared folders: download as zip. */
+.folder-zip-status { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.folder-zip-row { padding: 6px 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: flex-end; }
