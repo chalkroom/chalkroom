@@ -22,6 +22,7 @@ mod staging;
 mod state;
 mod stats;
 mod voice_mp3;
+mod zip;
 
 use i18n::{
     detect_browser_language, large_file_warning_desc, t, t_replace_1, update_document_direction,
@@ -169,6 +170,12 @@ fn App() -> impl IntoView {
     // As an admin of a waiting room: people asking to be let in.
     let (join_requests, set_join_requests) = signal(Vec::<state::JoinRequestUi>::new());
     let (ask_input, set_ask_input) = signal(false);
+    // Disappearing messages: the lifetime picked for a new room, in seconds (0 = they stay).
+    let (ttl_input, set_ttl_input) = signal(0u64);
+    // Verify a member: who this person verified, and whose code is on screen. RAM only.
+    let verify = state::Verify { verified: RwSignal::new(std::collections::HashSet::new()), target: RwSignal::new(None) };
+    provide_context(verify);
+    let (expired, set_expired) = signal(Vec::<String>::new());
     let (agent_status, set_agent_status) = signal(AgentStatus::Off);
     let (agent_monitors, set_agent_monitors) = signal(None::<(Vec<MonitorInfo>, Option<u32>)>);
     let (agent_warning, set_agent_warning) = signal(None::<String>);
@@ -235,6 +242,8 @@ fn App() -> impl IntoView {
     // Who holds a verified copy of each file card (cards read it through the context).
     let file_holders = RwSignal::new(HashMap::<String, Vec<String>>::new());
     provide_context(state::FileHolders(file_holders));
+    let folder_zip = RwSignal::new(None::<state::FolderZipUi>);
+    provide_context(state::FolderZip(folder_zip));
     // Media loaded for viewing in the chat (RAM only, kept across rekeys), files this browser
     // couldn't decode, and the fullscreen viewer.
     let held_media = RwSignal::new(HeldMedia::default());
@@ -338,9 +347,11 @@ fn App() -> impl IntoView {
             held_media,
             folder_view,
             folder_status,
+            folder_zip,
             join_requests: set_join_requests,
             file_holders,
             mesh: set_mesh,
+            expired: set_expired,
         };
         set_room_id_sig.set(room_id.clone());
         match RoomSession::start(room_id, key, my_name.get_value(), signals, carry, host_ice.get_value(), hide_my_ip.get_untracked(), door) {
@@ -458,6 +469,23 @@ fn App() -> impl IntoView {
             }
         }
     });
+    // Disappearing messages: what ran out of time leaves this tab's memory too.
+    Effect::new(move |_| {
+        let gone = expired.get();
+        if gone.is_empty() {
+            return;
+        }
+        ready_files.update_value(|ready| ready.retain(|id, _| !gone.contains(id)));
+        failed_media.update(|failed| failed.retain(|id, _| !gone.contains(id)));
+        if viewer.with_untracked(|v| v.as_ref().is_some_and(|v| gone.contains(&v.file_id))) {
+            viewer.set(None);
+        }
+        held_media.update(|held| {
+            for id in &gone {
+                held.remove(id);
+            }
+        });
+    });
     // Out of the room by an admin's decision: nothing of it stays in this tab.
     let erase_room_copy = move || {
         ready_files.update_value(|ready| ready.clear());
@@ -465,10 +493,13 @@ fn App() -> impl IntoView {
         held_media.update(|held| held.clear());
         failed_media.update(|failed| failed.clear());
         captions.clear_room();
+        verify.verified.update(|v| v.clear());
+        verify.target.set(None);
         recorder.reset();
         staging::clear(staged);
         staged_folders.update(|s| s.clear());
         folder_view.set(None);
+        folder_zip.set(None);
         chat_log.with_value(|log| log.borrow_mut().clear());
     };
     Effect::new(move |_| {
@@ -500,6 +531,7 @@ fn App() -> impl IntoView {
             hide_ip: hide_ip_input.get_untracked(),
             password: password_wanted.get_untracked() && !password_input.get_untracked().trim().is_empty(),
             ask: ask_input.get_untracked(),
+            ttl_secs: Some(ttl_input.get_untracked()).filter(|secs| *secs > 0),
             relays: match (relay_mode.get_untracked(), custom_relays.get_untracked()) {
                 (RelayMode::Public, _) => None,
                 (mode, Some(urls)) => Some(format_relay_list(&urls, mode == RelayMode::CustomWithPublic)),
@@ -1252,6 +1284,12 @@ fn App() -> impl IntoView {
             ready_files.update_value(|ready| {
                 ready.remove(&file_id);
             });
+            // A folder's zip that waited for this tap.
+            folder_zip.update(|zip| {
+                if let Some(zip) = zip.as_mut().filter(|z| z.folder_id == file_id && z.phase == state::ZipPhase::ReadyToSave) {
+                    zip.phase = state::ZipPhase::Done;
+                }
+            });
             folder_status.update(|statuses| {
                 if let Some(FileTransferStatus::ReadyToSave { summary, withdrawn }) = statuses.get(&file_id).cloned() {
                     statuses.insert(file_id.clone(), FileTransferStatus::Completed { summary, withdrawn });
@@ -1276,6 +1314,8 @@ fn App() -> impl IntoView {
         FileAction::Withdraw => with_session(&|s| s.withdraw_file(&file_id)),
         FileAction::Load => with_session(&|s| s.load_media(&file_id, false)),
         FileAction::Browse => with_session(&|s| s.open_folder(&file_id)),
+        FileAction::Zip => with_session(&|s| s.zip_folder(&file_id)),
+        FileAction::ZipCancel => with_session(&|s| s.cancel_folder_zip()),
     };
     let folder_nav = move |nav: folder::Nav| match nav {
         folder::Nav::Open(path) => with_session(&|s| s.browse_folder(&path)),
@@ -1432,6 +1472,11 @@ fn App() -> impl IntoView {
     let hides_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_ip()));
     let hides_my_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_my_ip()));
     let has_password = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.has_password()));
+    // Disappearing messages: this room's lifetime in seconds, from its link.
+    let room_ttl = move || {
+        room_id_sig.track();
+        RoomParams::from_fragment(&current_fragment()).ttl_ms.map(|ms| ms / 1000)
+    };
     let asks_to_join = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.asks_to_join()));
     // Someone new at the door: the same chime as a mention.
     Effect::new(move |previous: Option<usize>| {
@@ -1638,6 +1683,24 @@ fn App() -> impl IntoView {
                         </fieldset>
                         {move || ask_input.get().then(|| view! {
                             <p class="lobby-hint">{move || t(lang.get(), "ask_hint")}</p>
+                        })}
+                        <label class="lobby-select-row" for="ttl-select">
+                            <span>{move || t(lang.get(), "ttl_label")}</span>
+                            <select id="ttl-select" autocomplete="off"
+                                on:change=move |ev| set_ttl_input.set(event_target_value(&ev).parse().unwrap_or(0))
+                                prop:value=move || ttl_input.get().to_string()>
+                                {state::TTL_CHOICES.iter().map(|secs| {
+                                    let secs = *secs;
+                                    view! {
+                                        <option value=secs.to_string()>
+                                            {move || if secs == 0 { t(lang.get(), "ttl_off").to_string() } else { state::ttl_label(secs) }}
+                                        </option>
+                                    }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        {move || (ttl_input.get() > 0).then(|| view! {
+                            <p class="lobby-hint">{move || t(lang.get(), "ttl_hint")}</p>
                         })}
                         {move || cap_is_large().then(|| view! {
                             <p class="lobby-warning">{move || t(lang.get(), "cap_warning")}</p>
@@ -2020,6 +2083,11 @@ fn App() -> impl IntoView {
                     {move || has_password().then(|| view! {
                         <span class="history-badge password-badge" title=move || t(lang.get(), "password_badge_title")>
                             {move || t(lang.get(), "password_badge")}
+                        </span>
+                    })}
+                    {move || room_ttl().map(|secs| view! {
+                        <span class="history-badge ttl-badge" title=move || t(lang.get(), "ttl_badge_title")>
+                            {format!("⏳ {}", state::ttl_label(secs))}
                         </span>
                     })}
                     {move || asks_to_join().then(|| view! {
@@ -2642,6 +2710,51 @@ fn App() -> impl IntoView {
 
             {move || captions.dialog.get().then(|| captions::dialog(captions, lang))}
 
+            // Verify a member: the code both tabs show, compared aloud.
+            {move || verify.target.get().filter(|_| screen.get() == Screen::Room).and_then(|pubkey| {
+                let (me, name) = members.with(|m| (
+                    m.iter().find(|x| x.link == LinkUi::Me).map(|x| x.pubkey.clone()),
+                    m.iter().find(|x| x.pubkey == pubkey).map(|x| x.name.clone()),
+                ));
+                let (me, name) = (me?, name?);
+                let adm = RoomParams::from_fragment(&current_fragment()).admin_pubkey.unwrap_or_default();
+                let code = protocol::verify::safety_code(&adm, &me, &pubkey);
+                let mismatch = RwSignal::new(false);
+                let (yes, no) = (pubkey.clone(), pubkey.clone());
+                let close = move || verify.target.set(None);
+                Some(view! {
+                    <div class="modal-backdrop" on:click=move |_| close()>
+                        <div class="modal-content verify-modal" on:click=|ev| ev.stop_propagation()>
+                            <div class="modal-title-row">
+                                <h3 dir="auto">{move || t_replace_1(lang.get(), "verify_title", "{name}", &name)}</h3>
+                                <button id="verify-close-btn" class="btn btn-secondary" on:click=move |_| close()>"✕"</button>
+                            </div>
+                            <p class="relays-desc">{move || t(lang.get(), "verify_desc")}</p>
+                            <div class="verify-code" dir="ltr">
+                                {code.iter().map(|emoji| view! { <span class="verify-emoji">{*emoji}</span> }).collect_view()}
+                            </div>
+                            {move || mismatch.get().then(|| view! {
+                                <p class="lobby-warning verify-warning">{move || t(lang.get(), "verify_mismatch_warning")}</p>
+                            })}
+                            <div class="verify-actions">
+                                <button id="verify-match-btn" class="btn btn-primary" on:click=move |_| {
+                                    verify.verified.update(|v| { v.insert(yes.clone()); });
+                                    close();
+                                }>
+                                    {move || t(lang.get(), "verify_match")}
+                                </button>
+                                <button id="verify-mismatch-btn" class="btn btn-danger" on:click=move |_| {
+                                    verify.verified.update(|v| { v.remove(&no); });
+                                    mismatch.set(true);
+                                }>
+                                    {move || t(lang.get(), "verify_mismatch")}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                })
+            })}
+
             {move || show_relays.get().then(|| {
                 let relays_list = state::get_default_relays();
                 view! {
@@ -3095,6 +3208,9 @@ pub(crate) enum FileAction {
     Load,
     /// Open a shared folder's card to browse it.
     Browse,
+    /// Download a whole shared folder as one zip, and stop doing so.
+    Zip,
+    ZipCancel,
 }
 
 /// A shared folder's card: what it holds, and Browse (or, for its sharer, Stop sharing).
@@ -3108,6 +3224,7 @@ fn folder_card(
     on_action: impl Fn(FileAction, String) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let id = file.file_id.clone();
+    let zip_id = id.clone();
     let files = file.folder.map_or(0, |f| f.files);
     let size = file.size;
     let button = move |action: FileAction, class: &'static str, key: &'static str| {
@@ -3133,7 +3250,7 @@ fn folder_card(
             view! {
                 <div class="file-status-row">
                     {move || match link() {
-                        Some((LinkUi::Direct, _)) => view! { {browse.clone()} }.into_any(),
+                        Some((LinkUi::Direct, _)) => view! { {browse.clone()} {folder::zip_controls(lang, zip_id.clone(), on_action)} }.into_any(),
                         Some((LinkUi::Away, name)) => view! {
                             <span class="file-status-text file-sender-away" dir="auto">
                                 {move || t_replace_1(lang.get(), "file_sender_away", "{name}", &name)}
@@ -4190,6 +4307,8 @@ fn member_row(
     // A member who is away can be kicked, but not made an admin: the handover can't reach them.
     let promotable = kickable && member.link != LinkUi::Away;
     let dm_target = (member.link != LinkUi::Me).then(|| member.pubkey.clone());
+    let verify = use_context::<state::Verify>();
+    let verify_target = (member.link != LinkUi::Me).then(|| member.pubkey.clone());
     let kick_target = (member.pubkey.clone(), member.name.clone());
     let (kind, dot) = match member.link {
         LinkUi::Me => ("me", "link-me"),
@@ -4207,6 +4326,12 @@ fn member_row(
             <span class="member-tag">{format!("· {}", member.tag)}</span>
             {member.is_admin.then(|| view! {
                 <span class="member-badge">{move || t(lang.get(), "admin_badge")}</span>
+            })}
+            {verify.zip(verify_target.clone()).map(|(verify, pubkey)| {
+                let is_verified = move || verify.verified.with(|v| v.contains(&pubkey));
+                move || is_verified().then(|| view! {
+                    <span class="verified-badge" title=move || t(lang.get(), "verified_title")>"✓"</span>
+                })
             })}
             <span
                 class="member-link"
@@ -4235,6 +4360,15 @@ fn member_row(
                         }}
                     </button>
                 }
+            })}
+            {verify.zip(verify_target).map(|(verify, pubkey)| view! {
+                <button
+                    class="btn btn-sm btn-secondary verify-btn"
+                    title=move || t(lang.get(), "title_verify")
+                    on:click=move |_| verify.target.set(Some(pubkey.clone()))
+                >
+                    "🔐"
+                </button>
             })}
             {move || controls_here().map(|(kbm, pad)| {
                 let pk = revoke_pk.clone();

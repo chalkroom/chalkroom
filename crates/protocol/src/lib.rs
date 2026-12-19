@@ -22,6 +22,7 @@ pub mod routing;
 pub mod succession;
 pub mod transfer;
 pub mod tunnel;
+pub mod verify;
 pub mod version;
 pub mod video;
 

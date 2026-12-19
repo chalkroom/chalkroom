@@ -411,7 +411,7 @@ impl Shared {
 // ---- Browsing a member's folder -------------------------------------------------------
 
 use crate::held_media::HeldMedia;
-use crate::i18n::t;
+use crate::i18n::{t, t_replace_1};
 use crate::media_card::{preview_of, MediaCtx, ViewerItem};
 use crate::state::{format_file_size, FileOfferInfo, FileTransferStatus, FolderView, LinkUi};
 use crate::FileAction;
@@ -451,6 +451,71 @@ fn day(lang: crate::i18n::Language, modified: u64) -> String {
     }
     let date = js_sys::Date::new(&JsValue::from_f64(modified as f64));
     String::from(date.to_locale_date_string(lang.code(), &JsValue::UNDEFINED))
+}
+
+/// Download as zip for folder card `folder_id`: the button, then how far it is (with
+/// Cancel), then what came of it. One folder at a time.
+pub fn zip_controls(
+    lang: ReadSignal<crate::i18n::Language>,
+    folder_id: String,
+    on_action: impl Fn(FileAction, String) + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    use crate::state::{FolderZip, ZipPhase};
+    let zip = use_context::<FolderZip>().map(|z| z.0);
+    move || {
+        let state = zip.and_then(|z| z.get());
+        let busy_elsewhere =
+            state.as_ref().is_some_and(|z| z.folder_id != folder_id && matches!(z.phase, ZipPhase::Listing | ZipPhase::Downloading));
+        let mine = state.filter(|z| z.folder_id == folder_id);
+        let button = |action: FileAction, class: &'static str, key: &'static str, id: String, disabled: bool| {
+            view! {
+                <button class=class disabled=disabled title=move || t(lang.get(), "folder_zip_title")
+                    on:click=move |_| on_action(action, id.clone())>
+                    {move || t(lang.get(), key)}
+                </button>
+            }
+        };
+        let start = button(FileAction::Zip, "btn btn-sm btn-secondary folder-zip-btn", "folder_zip", folder_id.clone(), busy_elsewhere);
+        let Some(z) = mine else {
+            return start.into_any();
+        };
+        let skipped = (z.skipped > 0).then(|| {
+            view! {
+                <span class="folder-zip-skipped">
+                    {move || format!(" · {}", t_replace_1(lang.get(), "folder_zip_skipped", "{n}", &z.skipped.to_string()))}
+                </span>
+            }
+        });
+        let phase = match z.phase {
+            ZipPhase::Listing => "listing",
+            ZipPhase::Downloading => "downloading",
+            ZipPhase::ReadyToSave => "ready",
+            ZipPhase::Done => "done",
+            ZipPhase::Failed => "failed",
+        };
+        let text = move || match z.phase {
+            ZipPhase::Listing => t_replace_1(lang.get(), "folder_zip_listing", "{n}", &z.files_total.to_string()),
+            ZipPhase::Downloading => t_replace_1(lang.get(), "folder_zip_progress", "{done}", &z.files_done.to_string())
+                .replace("{total}", &z.files_total.to_string())
+                .replace("{percent}", &z.percent.to_string()),
+            ZipPhase::ReadyToSave | ZipPhase::Done => t_replace_1(lang.get(), "folder_zip_done", "{n}", &z.files_done.to_string()),
+            ZipPhase::Failed => t(lang.get(), "folder_zip_failed").to_string(),
+        };
+        let after = match z.phase {
+            ZipPhase::Listing | ZipPhase::Downloading => {
+                button(FileAction::ZipCancel, "btn btn-sm btn-danger folder-zip-cancel", "btn_cancel", folder_id.clone(), false).into_any()
+            }
+            ZipPhase::ReadyToSave => button(FileAction::Save, "btn btn-sm btn-primary folder-zip-save", "file_save", folder_id.clone(), false).into_any(),
+            ZipPhase::Done | ZipPhase::Failed => start.into_any(),
+        };
+        view! {
+            <span class="folder-zip-status" data-phase=phase>
+                <span class="file-status-text">{text}{skipped}</span>
+                {after}
+            </span>
+        }
+        .into_any()
+    }
 }
 
 /// The folder browser: the open directory of a member's shared folder, over the room.
@@ -518,6 +583,7 @@ pub fn browser(
                 move |entry: FolderEntry| entry_row(ctx, statuses, wanted, &path, &author, entry, on_action, on_nav)
             };
             let reload_path = path.clone();
+            let zip_id = folder_id.clone();
             view! {
                 <div class="modal-backdrop folder-browser-backdrop"
                     on:click=move |ev| {
@@ -538,6 +604,7 @@ pub fn browser(
                             <button class="btn btn-secondary folder-close" title=move || t(lang.get(), "title_close")
                                 on:click=move |_| on_nav(Nav::Close)>"✕"</button>
                         </div>
+                        <div class="folder-zip-row">{zip_controls(lang, zip_id.clone(), on_action)}</div>
                         {move || (!reachable()).then(|| view! {
                             <p class="folder-browser-note folder-unreachable">{move || t(lang.get(), "file_unreachable")}</p>
                         })}

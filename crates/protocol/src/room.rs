@@ -377,6 +377,19 @@ pub struct RoomParams {
     /// A waiting room (`ask=1`, `protocol::admission`): the link opens only the door, and an
     /// admin lets each person in. Needs the room's admin pubkey, so never set without one.
     pub ask_to_join: bool,
+    /// Disappearing messages (`ttl`, seconds in the link): every member drops messages and
+    /// file cards this long (ms) after they were sent. `None`: they stay while the room does.
+    pub ttl_ms: Option<u64>,
+}
+
+/// The shortest and longest lifetime a room's messages may have, in seconds.
+pub const MIN_TTL_SECS: u64 = 10;
+pub const MAX_TTL_SECS: u64 = 366 * 86_400;
+
+/// A room's message lifetime from its link (`ttl=<seconds>`), in ms; anything else is none.
+pub fn parse_ttl(value: Option<&str>) -> Option<u64> {
+    let secs: u64 = value?.parse().ok()?;
+    (MIN_TTL_SECS..=MAX_TTL_SECS).contains(&secs).then_some(secs * 1000)
 }
 
 impl RoomParams {
@@ -410,6 +423,7 @@ impl RoomParams {
                 .and_then(|salt| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(salt).ok())
                 .filter(|salt| salt.len() == crate::password::PASSWORD_SALT_LENGTH),
             ask_to_join: params.get("ask") == Some("1") && params.get("adm").is_some(),
+            ttl_ms: parse_ttl(params.get("ttl")),
         }
     }
 }
@@ -742,6 +756,11 @@ mod tests {
         // Nobody could let anyone in without an admin key: such a link is a plain room.
         assert!(!RoomParams::from_fragment(&FragmentParams::parse("#room=r&ask=1")).ask_to_join);
         assert!(!RoomParams::from_fragment(&FragmentParams::parse("#room=r&adm=a&ask=0")).ask_to_join);
+        // Disappearing messages: whole seconds within the limits, nothing else.
+        assert_eq!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&ttl=3600")).ttl_ms, Some(3_600_000));
+        for bad in ["#room=r", "#room=r&ttl=0", "#room=r&ttl=9", "#room=r&ttl=-5", "#room=r&ttl=1h", "#room=r&ttl=99999999999"] {
+            assert_eq!(RoomParams::from_fragment(&FragmentParams::parse(bad)).ttl_ms, None, "{bad}");
+        }
         assert!(is_stun_url("stun:[2001:db8::1]:3478"));
         assert!(!is_stun_url("turn:a.example"));
         assert!(!is_stun_url("stun:a.example?x=1&key=y"));

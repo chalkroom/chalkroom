@@ -9,6 +9,7 @@ mod tunnel;
 mod extras;
 mod file_links;
 mod files;
+mod folder_zip;
 mod folders;
 mod history;
 mod lounge;
@@ -130,10 +131,14 @@ pub struct SessionSignals {
     /// The shared folder being browsed, and the status of each of its files we pulled.
     pub folder_view: RwSignal<Option<crate::state::FolderView>>,
     pub folder_status: RwSignal<HashMap<String, crate::state::FileTransferStatus>>,
+    /// The folder being downloaded as a zip, and how far it is.
+    pub folder_zip: RwSignal<Option<crate::state::FolderZipUi>>,
     /// The link graph and introducers, for the mesh map.
     pub mesh: WriteSignal<crate::state::MeshUi>,
     /// Members that announced a verified copy of each file card, by file id.
     pub file_holders: RwSignal<HashMap<String, Vec<String>>>,
+    /// Messages and file cards whose lifetime ran out just now (disappearing messages).
+    pub expired: WriteSignal<Vec<String>>,
     /// As an admin of a waiting room: people asking to be let in, oldest first.
     pub join_requests: WriteSignal<Vec<crate::state::JoinRequestUi>>,
 }
@@ -270,6 +275,12 @@ impl RoomSession {
         // A folder browser belongs to the session it was opened in.
         signals.folder_view.set(None);
         signals.folder_status.update(|statuses| statuses.clear());
+        if let Some(zip) = signals.folder_zip.get_untracked() {
+            signals.ready_files.update_value(|ready| {
+                ready.remove(&zip.folder_id);
+            });
+        }
+        signals.folder_zip.set(None);
         signals.join_requests.set(Vec::new());
         let (door_key, admitted_identity) = door.map_or((None, None), |(key, identity)| (Some(key), identity));
         let params = RoomParams::from_fragment(&current_fragment());
@@ -437,6 +448,7 @@ impl RoomSession {
         self.inner.closed.set(true);
         self.inner.succession.borrow_mut().clear_dormant();
         self.inner.admin_key.borrow_mut().take();
+        self.cancel_folder_zip();
         self.close_all_file_links();
         self.drop_mirrors();
         self.close_door();
@@ -1368,6 +1380,8 @@ impl RoomSession {
             s.sync_tick();
             s.succession_tick();
             s.door_tick();
+            s.expire_tick();
+            s.zip_tick();
         }) as Box<dyn FnMut()>);
         if let Some(w) = window() {
             if let Ok(h) = w.set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), TICK_MS) {

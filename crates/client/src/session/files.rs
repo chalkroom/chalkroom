@@ -97,13 +97,16 @@ pub struct Mirrored {
 
 /// What a download is for.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
+pub(super) enum Purpose {
     /// Saved as a file (save picker, else the browser's downloads), as before previews.
     Save,
     /// Shown in the chat: held in RAM (`HeldMedia`), nothing saved.
     View,
     /// Shown in the chat, then saved (Download on media not loaded yet).
     ViewThenSave,
+    /// One file of a folder being downloaded as a zip (`folder_zip.rs`): its chunks go
+    /// into the archive, nothing is saved or held by itself.
+    Zip,
 }
 
 struct Download {
@@ -664,17 +667,18 @@ impl RoomSession {
     /// the save-file picker requires the user gesture.
     /// Download a file to disk (save picker where there is one).
     pub fn download_file(&self, file_id: &str) {
-        self.start_download(file_id, Purpose::Save);
+        let _ = self.start_download(file_id, Purpose::Save);
     }
 
     /// Pull an image, video or audio file into RAM to show it in the chat (`then_save`: and
     /// save it once loaded). No save picker, so it needs no tap: cards load small media as
     /// soon as they are on screen.
     pub fn load_media(&self, file_id: &str, then_save: bool) {
-        self.start_download(file_id, if then_save { Purpose::ViewThenSave } else { Purpose::View });
+        let _ = self.start_download(file_id, if then_save { Purpose::ViewThenSave } else { Purpose::View });
     }
 
-    fn start_download(&self, file_id: &str, purpose: Purpose) {
+    /// `false`: nothing was started (no such file, already downloading, nobody to ask).
+    pub(super) fn start_download(&self, file_id: &str, purpose: Purpose) -> bool {
         let Some((author, name, size, mime_type, hashed)) = self
             .inner
             .files
@@ -683,29 +687,29 @@ impl RoomSession {
             .get(file_id)
             .map(|o| (o.author.clone(), o.name.clone(), o.size, o.mime_type.clone(), o.hash.is_some()))
         else {
-            return;
+            return false;
         };
         if let Some(running) = self.inner.files.downloads.borrow_mut().get_mut(file_id) {
             // Download tapped while the card loads its preview: save it once loaded.
             if running.purpose == Purpose::View && purpose == Purpose::ViewThenSave {
                 running.purpose = Purpose::ViewThenSave;
             }
-            return;
+            return false;
         }
         // Previews are built only with an allow-listed type, and only up to the inline limit.
         let mime_type = match purpose {
-            Purpose::Save => mime_type,
+            Purpose::Save | Purpose::Zip => mime_type,
             Purpose::View | Purpose::ViewThenSave => match preview_type(&mime_type) {
                 Some(preview) if size <= crate::held_media::INLINE_MAX_BYTES => preview.to_string(),
-                _ => return,
+                _ => return false,
             },
         };
         // The author when we reach it, else a member holding a copy.
         let Some(source) = self.pick_source(file_id, &author) else {
-            if purpose != Purpose::View {
+            if !matches!(purpose, Purpose::View | Purpose::Zip) {
                 self.toast("file_unreachable");
             }
-            return;
+            return false;
         };
         log::info!("Requesting {} ({} bytes)", name, size);
         let s = self.clone();
@@ -713,7 +717,7 @@ impl RoomSession {
         wasm_bindgen_futures::spawn_local(async move {
             let (handle, writable) = match purpose {
                 Purpose::Save => try_open_save_stream(&name).await.unzip(),
-                Purpose::View | Purpose::ViewThenSave => (None, None),
+                Purpose::View | Purpose::ViewThenSave | Purpose::Zip => (None, None),
             };
             s.inner.files.downloads.borrow_mut().insert(
                 file_id.clone(),
@@ -752,9 +756,12 @@ impl RoomSession {
             let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.clone(), from_chunk: 0 };
             if !s.send_direct(&source, request) {
                 s.abort_download(&file_id, FileTransferStatus::Interrupted);
-                s.toast("toast_file_request_failed");
+                if purpose != Purpose::Zip {
+                    s.toast("toast_file_request_failed");
+                }
             }
         });
+        true
     }
 
     /// Stop a queued or running download and tell whoever is sending it.
@@ -767,7 +774,9 @@ impl RoomSession {
     }
 
     pub(super) fn abort_download(&self, file_id: &str, status: FileTransferStatus) {
-        if let Some(download) = self.inner.files.downloads.borrow_mut().remove(file_id) {
+        let removed = self.inner.files.downloads.borrow_mut().remove(file_id);
+        let zipped = removed.as_ref().is_some_and(|d| d.purpose == Purpose::Zip);
+        if let Some(download) = removed {
             if let Some(writable) = download.writable {
                 wasm_bindgen_futures::spawn_local(async move {
                     if let Some(p) = download.write_promise {
@@ -778,6 +787,14 @@ impl RoomSession {
             }
         }
         self.set_file_status(file_id, status);
+        if zipped {
+            self.zip_file_failed(file_id);
+        }
+    }
+
+    /// The size on card `file_id`.
+    pub(super) fn offer_size(&self, file_id: &str) -> Option<u64> {
+        self.inner.files.offers.borrow().get(file_id).map(|o| o.size)
     }
 
     /// A packet on one of `from`'s file connections: a chunk of a file we download from
@@ -822,6 +839,10 @@ impl RoomSession {
             download.received += chunk.len() as u64;
             if let Some(hasher) = download.hasher.as_mut() {
                 hasher.update(&chunk);
+            }
+            if download.purpose == Purpose::Zip {
+                self.zip_data(&file_id, &chunk);
+                continue;
             }
             match &download.writable {
                 Some(writable) => {
@@ -915,6 +936,11 @@ impl RoomSession {
             summary.speed_kb() as f64 / 1024.0,
             done.most_routes
         );
+        if done.purpose == Purpose::Zip {
+            self.set_file_status(&file_id, FileTransferStatus::Completed { summary, withdrawn: false });
+            self.zip_file_done(&file_id);
+            return;
+        }
         let Some(writable) = done.writable.take() else {
             self.finish_in_memory(&file_id, done, summary, verified);
             return;
@@ -1452,7 +1478,12 @@ async fn file_of_handle(handle: &JsValue) -> Option<web_sys::File> {
 }
 
 /// Ask where to save: the picked file's handle and a stream to write it.
-async fn try_open_save_stream(suggested_name: &str) -> Option<(JsValue, JsValue)> {
+/// Whether this browser lets the person pick where a download is written.
+pub(super) fn has_save_picker() -> bool {
+    window().and_then(|w| js_sys::Reflect::get(&w, &"showSaveFilePicker".into()).ok()).is_some_and(|f| f.is_function())
+}
+
+pub(super) async fn try_open_save_stream(suggested_name: &str) -> Option<(JsValue, JsValue)> {
     let win = window()?;
     let picker: js_sys::Function = js_sys::Reflect::get(&win, &"showSaveFilePicker".into()).ok()?.dyn_into().ok()?;
     let opts = js_sys::Object::new();
@@ -1466,7 +1497,7 @@ async fn try_open_save_stream(suggested_name: &str) -> Option<(JsValue, JsValue)
 }
 
 /// Call `write(arg)` / `close()` / `abort()` on a `FileSystemWritableFileStream`.
-async fn call_stream_method(writable: &JsValue, method: &str, arg: Option<&JsValue>) -> Result<(), JsValue> {
+pub(super) async fn call_stream_method(writable: &JsValue, method: &str, arg: Option<&JsValue>) -> Result<(), JsValue> {
     let f: js_sys::Function = js_sys::Reflect::get(writable, &method.into())?.dyn_into()?;
     let result = match arg {
         Some(arg) => f.call1(writable, arg)?,
@@ -1573,7 +1604,7 @@ pub fn save_blob(blob: &web_sys::Blob, name: &str) {
     });
 }
 
-fn download_blob(blob: &web_sys::Blob, name: &str) -> Result<(), JsValue> {
+pub(super) fn download_blob(blob: &web_sys::Blob, name: &str) -> Result<(), JsValue> {
     let url = web_sys::Url::create_object_url_with_blob(blob)?;
     let win = window().ok_or("No window")?;
     let doc = win.document().ok_or("No document")?;

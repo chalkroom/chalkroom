@@ -25,8 +25,60 @@ impl RoomSession {
         self.inner.log.borrow_mut().merge(envelope, now)
     }
 
+    /// Disappearing messages: where the room's lifetime puts the cutoff right now.
+    fn expiry_cutoff(&self) -> Option<u64> {
+        let ttl = self.inner.params.ttl_ms?;
+        Some((js_sys::Date::now() as u64).saturating_sub(ttl))
+    }
+
+    /// Disappearing messages: everything sent longer ago than the room's lifetime goes, from
+    /// the log (so it is never handed to anyone again), the screen, and the files we serve.
+    pub(super) fn expire_tick(&self) {
+        let Some(cutoff) = self.expiry_cutoff() else {
+            return;
+        };
+        let gone = self.inner.log.borrow_mut().expire(cutoff);
+        for id in &gone {
+            // Ours: no longer served, without a word (every member drops the card alike).
+            self.expire_folder(id);
+            // Someone else's folder: its browser closes, a zip of it ends with what it has.
+            self.on_folder_withdrawn(id);
+            self.stop_serving(std::slice::from_ref(id));
+            self.abort_download(id, FileTransferStatus::Withdrawn);
+            self.on_card_gone(id);
+        }
+        // Rows the log never held (too large, dated oddly) go by their own time.
+        let mut changed = false;
+        self.inner.signals.messages.update_untracked(|msgs| {
+            let before = msgs.len();
+            msgs.retain(|m| m.notice.is_some() || m.ts >= cutoff);
+            changed = msgs.len() != before;
+        });
+        if changed {
+            self.inner.signals.messages.notify();
+        }
+        let mut changed = false;
+        self.inner.signals.dms.update_untracked(|threads| {
+            for thread in threads.values_mut() {
+                let before = thread.len();
+                thread.retain(|dm| dm.at >= cutoff);
+                changed |= thread.len() != before;
+            }
+        });
+        if changed {
+            self.inner.signals.dms.notify();
+        }
+        if !gone.is_empty() {
+            self.inner.signals.expired.set(gone);
+        }
+    }
+
     /// A live chat message, file card, edit, deletion or reaction.
     pub(super) fn on_logged(&self, envelope: &RoomEnvelope) {
+        // Sent longer ago than messages live here (a slow clock, a replay): never shown.
+        if self.expiry_cutoff().is_some_and(|cutoff| envelope.ts < cutoff) {
+            return;
+        }
         match self.log_merge(envelope) {
             Merge::Added(effects) if !effects.is_empty() => {
                 self.show_effects(effects, Mode::Live);
