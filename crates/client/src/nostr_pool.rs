@@ -68,6 +68,8 @@ fn signal_kind(signal: &SignalPayload) -> &'static str {
         SignalPayload::IceBatch { .. } => "IceBatch",
         SignalPayload::PeerLeft => "PeerLeft",
         SignalPayload::RekeyForward { .. } => "RekeyForward",
+        SignalPayload::JoinRequest { .. } => "JoinRequest",
+        SignalPayload::JoinAnswer { .. } => "JoinAnswer",
     }
 }
 

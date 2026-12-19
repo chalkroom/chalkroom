@@ -128,4 +128,9 @@ features = [
   "AudioWorkletNode",
   "Worklet",
   "MessagePort",
+  "Worker",
+  "OfflineAudioContext",
+  "AudioBuffer",
+  "RequestInit",
+  "Headers",
 ]

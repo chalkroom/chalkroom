@@ -6,6 +6,12 @@
 //! in RAM. A download whose link drops (one side switched apps) pauses and goes on from the
 //! first missing chunk once the link is back; it ends when the sender leaves or stays away
 //! past the grace (`protocol::presence`).
+//!
+//! Mirrors (`protocol::mirror`): a card with a content hash can also be pulled from any
+//! member who downloaded it. We hash what we receive, keep the file only if it is the card's,
+//! then serve our copy to whoever asks and say so (`RoomBody::Mirrors`). A download asks the
+//! author when it can, else a holder it reaches, and moves to another one (from the first
+//! missing chunk) when its source drops.
 
 use super::RoomSession;
 use crate::media::sleep_ms;
@@ -13,6 +19,7 @@ use crate::mesh::{wait_for_room, ChunkRoute};
 use crate::state::{current_time_string, ChatMessageUi, DownloadSummary, FileOfferInfo, FileTransferStatus};
 use leptos::prelude::*;
 use protocol::media::{mime_from_name, preview_type, MediaInfo};
+use protocol::mirror::{ContentHasher, MirrorBoard, MAX_MIRRORED};
 use protocol::transfer::{in_send_window, AckPacer, Growth, LinkGrowth, RateMeter, Reorder};
 use protocol::{
     decrypt_chunk, encrypt_chunk, QueueDecision, RoomBody, RoomEnvelope, Upload, UploadQueue,
@@ -47,11 +54,45 @@ const READ_BATCH_SIZE: usize = 2 * 1024 * 1024;
 /// so finishing a download never holds the file twice.
 const FOLD_BYTES: usize = 8 * 1024 * 1024;
 
+/// Files up to this size get a content hash when staged (it means reading them once), so
+/// members can mirror them; larger ones are served by their author only.
+pub const MIRROR_MAX_BYTES: f64 = 1024.0 * 1024.0 * 1024.0;
+/// The most bytes of other members' files kept in RAM to serve them (copies saved through
+/// the save picker stay on disk and don't count); the oldest go first.
+const MIRROR_RAM_BUDGET: u64 = 256 * 1024 * 1024;
+/// How much of a file is read at a time to hash it.
+const HASH_READ_BYTES: f64 = 4.0 * 1024.0 * 1024.0;
+
+/// The content hash of `blob` as file cards carry it (`protocol::mirror`), read in pieces.
+pub async fn hash_blob(blob: &web_sys::Blob) -> Option<String> {
+    let size = blob.size();
+    let mut hasher = ContentHasher::default();
+    let mut at = 0.0;
+    while at < size {
+        let end = (at + HASH_READ_BYTES).min(size);
+        let buffer = JsFuture::from(blob.slice_with_f64_and_f64(at, end).ok()?.array_buffer()).await.ok()?;
+        hasher.update(&js_sys::Uint8Array::new(&buffer).to_vec());
+        at = end;
+    }
+    Some(hasher.finish())
+}
+
 struct Offer {
     author: String,
     name: String,
     size: u64,
     mime_type: String,
+    /// The file's content hash, when its author gave one: it can be mirrored.
+    hash: Option<String>,
+}
+
+/// A verified copy of another member's file that we serve too.
+#[derive(Clone)]
+pub struct Mirrored {
+    pub file_id: String,
+    pub file: web_sys::File,
+    /// Its bytes sit in RAM (counted against `MIRROR_RAM_BUDGET`), not in a saved file.
+    pub in_ram: bool,
 }
 
 /// What a download is for.
@@ -66,7 +107,14 @@ enum Purpose {
 }
 
 struct Download {
+    /// Who posted the card, and whom we asked for the bytes: the author, or a member holding
+    /// a copy. Chunks are taken from `source` only.
     author: String,
+    source: String,
+    /// The hash of what was written so far, when the card says what it must come to.
+    hasher: Option<ContentHasher>,
+    /// The saved file's handle (save picker), to serve our copy from it afterwards.
+    handle: Option<JsValue>,
     name: String,
     /// For a preview, the allow-listed type (`preview_type`), never the declared one.
     mime_type: String,
@@ -180,6 +228,21 @@ pub(super) struct Files {
     /// Where each requested upload starts, until it does (`FileRequest::from_chunk`).
     starts_at: RefCell<HashMap<Upload, u32>>,
     next_upload_id: Cell<u64>,
+    /// Verified copies of other members' files that we serve, oldest first, and the sequence
+    /// number of our last announcement.
+    mirrored: RefCell<Vec<Mirrored>>,
+    mirror_seq: Cell<u64>,
+    /// Who announced which copies, and each member's latest announcement (replayed to new
+    /// neighbors).
+    board: RefCell<MirrorBoard>,
+    pub(super) mirror_reports: RefCell<HashMap<String, RoomEnvelope>>,
+    /// `(file, member)`: what that member sent us for that file didn't match its hash.
+    bad_sources: RefCell<HashSet<(String, String)>>,
+    /// Cards withdrawn or deleted by their author: never mirrored.
+    gone_cards: RefCell<HashSet<String>>,
+    /// Test-only: serve our mirrored copies with a flipped byte.
+    #[cfg(feature = "e2e-hooks")]
+    pub corrupt_mirrors: std::cell::Cell<bool>,
     /// Test-only pause between chunks, so queues and interruptions are observable.
     #[cfg(feature = "e2e-hooks")]
     pub chunk_delay_ms: std::cell::Cell<i32>,
@@ -200,6 +263,14 @@ impl Default for Files {
             active_transfers: RefCell::new(HashMap::new()),
             starts_at: RefCell::new(HashMap::new()),
             next_upload_id: Cell::new(0),
+            mirrored: RefCell::new(Vec::new()),
+            mirror_seq: Cell::new(0),
+            board: RefCell::new(MirrorBoard::default()),
+            mirror_reports: RefCell::new(HashMap::new()),
+            bad_sources: RefCell::new(HashSet::new()),
+            gone_cards: RefCell::new(HashSet::new()),
+            #[cfg(feature = "e2e-hooks")]
+            corrupt_mirrors: std::cell::Cell::new(false),
             #[cfg(feature = "e2e-hooks")]
             chunk_delay_ms: std::cell::Cell::new(0),
             #[cfg(feature = "e2e-hooks")]
@@ -215,7 +286,14 @@ impl RoomSession {
     /// the card shows before anyone pulls the file (thumbnail, size, waveform). Returns the
     /// file id. Alone in the room, the card waits in the chat log for whoever joins, who can
     /// pull the file from us while we stay.
-    pub fn share_file(&self, file: web_sys::File, caption: Option<String>, media: Option<MediaInfo>) -> Result<String, String> {
+    /// `hash`: the file's content hash (`hash_blob`), with which members may mirror it.
+    pub fn share_file(
+        &self,
+        file: web_sys::File,
+        caption: Option<String>,
+        media: Option<MediaInfo>,
+        hash: Option<String>,
+    ) -> Result<String, String> {
         let file_id = uuid::Uuid::new_v4().to_string();
         let declared = file.type_();
         let mime_type = if declared.is_empty() { mime_from_name(&file.name()).unwrap_or_default().to_string() } else { declared };
@@ -229,6 +307,7 @@ impl RoomSession {
             caption,
             media,
             folder: None,
+            hash: hash.filter(|h| protocol::mirror::valid_hash(h)),
         };
         self.inner.files.outgoing.borrow_mut().insert(file_id.clone(), file);
         self.publish(body).map(|_| file_id).ok_or_else(|| "Failed to sign file offer".into())
@@ -287,13 +366,13 @@ impl RoomSession {
             return false;
         }
         let mime_type = mime_from_name(name).unwrap_or_default().to_string();
-        offers.insert(file_id.to_string(), Offer { author: author.to_string(), name: name.to_string(), size, mime_type });
+        offers.insert(file_id.to_string(), Offer { author: author.to_string(), name: name.to_string(), size, mime_type, hash: None });
         true
     }
 
     fn on_file_request(&self, requester: &str, file_id: &str, from_chunk: u32) {
         let files = &self.inner.files;
-        if !files.outgoing.borrow().contains_key(file_id) {
+        if self.served_file(file_id).is_none() {
             // A card from history whose file this tab no longer has: say so, so the
             // requester's card doesn't wait forever.
             self.send_direct(requester, RoomBody::FileCancel { to: Some(requester.to_string()), file_id: file_id.to_string() });
@@ -347,7 +426,7 @@ impl RoomSession {
 
     fn start_upload(&self, file_id: String, peer: String) {
         let files = &self.inner.files;
-        let Some(file) = files.outgoing.borrow().get(&file_id).cloned() else {
+        let Some(file) = self.served_file(&file_id) else {
             return;
         };
         let total_chunks = chunk_count(file.size());
@@ -463,6 +542,15 @@ impl RoomSession {
             if !self.upload_running(&upload, id) {
                 return false;
             }
+            #[cfg(feature = "e2e-hooks")]
+            let flipped: Vec<u8>;
+            #[cfg(feature = "e2e-hooks")]
+            let chunk_slice = if self.inner.files.corrupt_mirrors.get() && !self.inner.files.outgoing.borrow().contains_key(file_id) {
+                flipped = chunk_slice.iter().enumerate().map(|(i, b)| if i == 0 { b ^ 1 } else { *b }).collect();
+                &flipped[..]
+            } else {
+                chunk_slice
+            };
             let Ok(packet) = encrypt_chunk(&self.inner.key, file_uuid.as_bytes(), next, total_chunks, chunk_slice) else {
                 return false;
             };
@@ -587,13 +675,13 @@ impl RoomSession {
     }
 
     fn start_download(&self, file_id: &str, purpose: Purpose) {
-        let Some((author, name, size, mime_type)) = self
+        let Some((author, name, size, mime_type, hashed)) = self
             .inner
             .files
             .offers
             .borrow()
             .get(file_id)
-            .map(|o| (o.author.clone(), o.name.clone(), o.size, o.mime_type.clone()))
+            .map(|o| (o.author.clone(), o.name.clone(), o.size, o.mime_type.clone(), o.hash.is_some()))
         else {
             return;
         };
@@ -612,24 +700,28 @@ impl RoomSession {
                 _ => return,
             },
         };
-        if !self.link(&author).is_some_and(|l| l.is_open()) {
+        // The author when we reach it, else a member holding a copy.
+        let Some(source) = self.pick_source(file_id, &author) else {
             if purpose != Purpose::View {
                 self.toast("file_unreachable");
             }
             return;
-        }
+        };
         log::info!("Requesting {} ({} bytes)", name, size);
         let s = self.clone();
         let file_id = file_id.to_string();
         wasm_bindgen_futures::spawn_local(async move {
-            let writable = match purpose {
-                Purpose::Save => try_open_save_stream(&name).await,
-                Purpose::View | Purpose::ViewThenSave => None,
+            let (handle, writable) = match purpose {
+                Purpose::Save => try_open_save_stream(&name).await.unzip(),
+                Purpose::View | Purpose::ViewThenSave => (None, None),
             };
             s.inner.files.downloads.borrow_mut().insert(
                 file_id.clone(),
                 Download {
                     author: author.clone(),
+                    source: source.clone(),
+                    hasher: hashed.then(ContentHasher::default),
+                    handle,
                     name,
                     mime_type,
                     purpose,
@@ -657,17 +749,17 @@ impl RoomSession {
             s.set_file_status(&file_id, FileTransferStatus::Downloading { progress: 0, speed_kb: 0, connections: 1 });
             #[cfg(feature = "e2e-hooks")]
             s.inner.files.requests_sent.set(s.inner.files.requests_sent.get() + 1);
-            let request = RoomBody::FileRequest { to: author.clone(), file_id: file_id.clone(), from_chunk: 0 };
-            if !s.send_direct(&author, request) {
+            let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.clone(), from_chunk: 0 };
+            if !s.send_direct(&source, request) {
                 s.abort_download(&file_id, FileTransferStatus::Interrupted);
                 s.toast("toast_file_request_failed");
             }
         });
     }
 
-    /// Stop a queued or running download and tell the author.
+    /// Stop a queued or running download and tell whoever is sending it.
     pub fn cancel_download(&self, file_id: &str) {
-        let author = self.inner.files.downloads.borrow().get(file_id).map(|d| d.author.clone());
+        let author = self.inner.files.downloads.borrow().get(file_id).map(|d| d.source.clone());
         if let Some(author) = author {
             self.send_direct(&author, RoomBody::FileCancel { to: Some(author.clone()), file_id: file_id.to_string() });
         }
@@ -700,16 +792,18 @@ impl RoomSession {
             return;
         };
         let file_id = file_uuid.to_string();
-        // About a file we offered: `from` confirms what it received so far.
+        // About a file we are sending to `from` (ours, or a copy we serve): it confirms what
+        // it received so far.
+        if let Some(state) = self.inner.files.active_transfers.borrow_mut().get_mut(&(file_id.clone(), from.to_string())) {
+            state.acked = state.acked.max(header.chunk_index);
+            return;
+        }
         if self.inner.files.outgoing.borrow().contains_key(&file_id) {
-            if let Some(state) = self.inner.files.active_transfers.borrow_mut().get_mut(&(file_id, from.to_string())) {
-                state.acked = state.acked.max(header.chunk_index);
-            }
             return;
         }
         let mut downloads = self.inner.files.downloads.borrow_mut();
-        // Only the file's author may feed its download, over their own connections.
-        let Some(download) = downloads.get_mut(&file_id).filter(|d| d.author == from) else {
+        // Only the member we asked may feed the download, over their own connections.
+        let Some(download) = downloads.get_mut(&file_id).filter(|d| d.source == from) else {
             return;
         };
         let total = header.total_chunks;
@@ -726,6 +820,9 @@ impl RoomSession {
         let mut failed = false;
         for chunk in download.reorder.accept(header.chunk_index, plaintext) {
             download.received += chunk.len() as u64;
+            if let Some(hasher) = download.hasher.as_mut() {
+                hasher.update(&chunk);
+            }
             match &download.writable {
                 Some(writable) => {
                     let writable = writable.clone();
@@ -790,6 +887,23 @@ impl RoomSession {
         let Some(mut done) = self.inner.files.downloads.borrow_mut().remove(&file_id) else {
             return;
         };
+        // The card says what the bytes must hash to: anything else is discarded, and that
+        // member isn't asked for this file again.
+        let expected = self.inner.files.offers.borrow().get(&file_id).and_then(|o| o.hash.clone());
+        let verified = match (done.hasher.take(), &expected) {
+            (Some(hasher), Some(expected)) => {
+                if hasher.finish() != *expected {
+                    log::warn!("A downloaded file doesn't match its card's hash: discarded");
+                    self.inner.files.bad_sources.borrow_mut().insert((file_id.clone(), from.to_string()));
+                    self.inner.files.downloads.borrow_mut().insert(file_id.clone(), done);
+                    self.abort_download(&file_id, FileTransferStatus::Interrupted);
+                    self.toast("toast_file_corrupt");
+                    return;
+                }
+                true
+            }
+            _ => false,
+        };
         let summary = DownloadSummary {
             bytes: done.received,
             millis: (now - done.first_chunk_at.unwrap_or(now) - done.paused_ms).max(0.0) as u64,
@@ -802,7 +916,7 @@ impl RoomSession {
             done.most_routes
         );
         let Some(writable) = done.writable.take() else {
-            self.finish_in_memory(&file_id, done, summary);
+            self.finish_in_memory(&file_id, done, summary, verified);
             return;
         };
         let s = self.clone();
@@ -813,17 +927,31 @@ impl RoomSession {
             let _ = call_stream_method(&writable, "close", None).await;
             s.set_file_status(&file_id, FileTransferStatus::Completed { summary, withdrawn: false });
             s.toast("file_download_complete");
+            // Our copy is the saved file: served from there, nothing kept in RAM.
+            if let (true, Some(handle)) = (verified, done.handle) {
+                if let Some(file) = file_of_handle(&handle).await {
+                    s.add_mirror(&file_id, file, false);
+                }
+            }
         });
     }
 
     /// The whole file is in RAM. On iOS it waits for a tap on Save: the share sheet needs
     /// that tap, and a download started unasked opens the file in another app, which
     /// suspends dchat and drops it from the room. Elsewhere the browser saves it right away.
-    fn finish_in_memory(&self, file_id: &str, mut done: Download, summary: DownloadSummary) {
+    /// `verified`: the bytes match the card's hash, so we may serve them too.
+    fn finish_in_memory(&self, file_id: &str, mut done: Download, summary: DownloadSummary, verified: bool) {
         let Ok(blob) = done.fold() else {
             self.set_file_status(file_id, FileTransferStatus::Interrupted);
             return;
         };
+        if verified {
+            let bag = web_sys::FilePropertyBag::new();
+            bag.set_type(blob_type(&done.mime_type));
+            if let Ok(file) = web_sys::File::new_with_blob_sequence_and_options(&js_sys::Array::of1(&blob), &done.name, &bag) {
+                self.add_mirror(file_id, file, true);
+            }
+        }
         if done.purpose != Purpose::Save {
             let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
                 self.set_file_status(file_id, FileTransferStatus::Interrupted);
@@ -866,7 +994,7 @@ impl RoomSession {
     /// Register a file card (once) and build its row. `live`: posted just now; otherwise it
     /// comes from history and offers Download only while its author is in the room.
     pub(super) fn file_card_row(&self, envelope: &RoomEnvelope, withdrawn: bool, live: bool) -> Option<ChatMessageUi> {
-        let RoomBody::FileOffer { file_id, name, size, mime_type, caption, media, folder } = &envelope.body else {
+        let RoomBody::FileOffer { file_id, name, size, mime_type, caption, media, folder, hash } = &envelope.body else {
             return None;
         };
         if self.inner.files.offers.borrow().contains_key(file_id) {
@@ -879,8 +1007,12 @@ impl RoomSession {
                 name: name.clone(),
                 size: *size,
                 mime_type: mime_type.clone(),
+                hash: hash.clone(),
             },
         );
+        if withdrawn {
+            self.inner.files.gone_cards.borrow_mut().insert(file_id.clone());
+        }
         let is_self = envelope.author == self.inner.me;
         let status = if withdrawn {
             FileTransferStatus::Withdrawn
@@ -892,10 +1024,7 @@ impl RoomSession {
                 active_peers: Vec::new(),
                 queued_peers: Vec::new(),
             }
-        } else if live
-            || self.inner.present.borrow().contains(&envelope.author)
-            || self.inner.absences.borrow().is_away(&envelope.author)
-        {
+        } else if live || self.has_holder(file_id, &envelope.author) {
             FileTransferStatus::Offered
         } else {
             FileTransferStatus::SenderLeft
@@ -930,9 +1059,15 @@ impl RoomSession {
             .file_offers()
             .into_iter()
             .filter_map(|(envelope, _)| match &envelope.body {
-                RoomBody::FileOffer { file_id, name, size, mime_type, .. } => Some((
+                RoomBody::FileOffer { file_id, name, size, mime_type, hash, .. } => Some((
                     file_id.clone(),
-                    Offer { author: envelope.author.clone(), name: name.clone(), size: *size, mime_type: mime_type.clone() },
+                    Offer {
+                        author: envelope.author.clone(),
+                        name: name.clone(),
+                        size: *size,
+                        mime_type: mime_type.clone(),
+                        hash: hash.clone(),
+                    },
                 )),
                 _ => None,
             })
@@ -955,7 +1090,7 @@ impl RoomSession {
         match body {
             RoomBody::FileRequest { file_id, from_chunk, .. } => self.on_file_request(author, file_id, *from_chunk),
             RoomBody::FileQueued { file_id, position, .. } => {
-                let ours = self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.author == author);
+                let ours = self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.source == author);
                 if ours {
                     self.set_file_status(file_id, FileTransferStatus::Queued { position: *position });
                 }
@@ -965,16 +1100,20 @@ impl RoomSession {
                 if by_author {
                     self.abort_download(file_id, FileTransferStatus::Withdrawn);
                     self.on_folder_withdrawn(file_id);
+                    self.on_card_gone(file_id);
                 }
             }
             RoomBody::FileCancel { to: Some(_), file_id } => {
-                if self.inner.files.outgoing.borrow().contains_key(file_id) {
+                if self.served_file(file_id).is_some() {
                     // A requester stopped its download: halt a running upload at its next
                     // chunk (a queued one just leaves the line). They may ask again.
                     self.inner.files.active_transfers.borrow_mut().remove(&(file_id.clone(), author.to_string()));
                     self.finish_upload(file_id, author);
-                } else if self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.author == author) {
-                    self.abort_download(file_id, FileTransferStatus::Cancelled);
+                } else if self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.source == author) {
+                    // Our source no longer has it (or stopped): another holder may.
+                    if !self.switch_source(file_id) {
+                        self.abort_download(file_id, FileTransferStatus::Cancelled);
+                    }
                 }
             }
             _ => {}
@@ -988,20 +1127,13 @@ impl RoomSession {
         let files = &self.inner.files;
         files.active_transfers.borrow_mut().retain(|(_, peer), _| peer != remote);
         files.starts_at.borrow_mut().retain(|(_, peer), _| peer != remote);
-        let now = js_sys::Date::now();
-        let paused: Vec<(String, u8)> = files
-            .downloads
-            .borrow_mut()
-            .iter_mut()
-            .filter(|(_, d)| d.author == remote)
-            .map(|(id, d)| {
-                d.paused_since.get_or_insert(now);
-                let progress = d.total.map_or(0, |total| (d.reorder.next() as f64 / total as f64 * 100.0) as u8);
-                (id.clone(), progress)
-            })
-            .collect();
-        for (file_id, progress) in paused {
-            self.set_file_status(&file_id, FileTransferStatus::Paused { progress });
+        let from_them: Vec<String> =
+            files.downloads.borrow().iter().filter(|(_, d)| d.source == remote).map(|(id, _)| id.clone()).collect();
+        for file_id in from_them {
+            // Another holder we reach takes over; otherwise the download waits.
+            if !self.switch_source(&file_id) {
+                self.pause_download(&file_id);
+            }
         }
         let started = files.queue.borrow_mut().remove_peer(remote);
         self.after_queue_change(started);
@@ -1014,89 +1146,253 @@ impl RoomSession {
     /// The link to `remote` is open again: paused downloads from them go on from the first
     /// chunk we lack.
     pub(super) fn resume_downloads(&self, remote: &str) {
+        let _ = remote;
+        self.resume_paused();
+    }
+
+    /// Paused downloads go on from the first chunk we lack, each from whoever can send it
+    /// now (a link opened, or a member announced a copy).
+    pub(super) fn resume_paused(&self) {
+        let paused: Vec<String> =
+            self.inner.files.downloads.borrow().iter().filter(|(_, d)| d.paused_since.is_some()).map(|(id, _)| id.clone()).collect();
+        for file_id in paused {
+            self.switch_source(&file_id);
+        }
+    }
+
+    /// The download of `file_id` waits: nobody who has the file is linked with us right now.
+    fn pause_download(&self, file_id: &str) {
+        let progress = {
+            let mut downloads = self.inner.files.downloads.borrow_mut();
+            let Some(d) = downloads.get_mut(file_id) else {
+                return;
+            };
+            d.paused_since.get_or_insert_with(js_sys::Date::now);
+            d.total.map_or(0, |total| (d.reorder.next() as f64 / total as f64 * 100.0) as u8)
+        };
+        self.set_file_status(file_id, FileTransferStatus::Paused { progress });
+    }
+
+    /// Ask someone who can send `file_id` now (its author, else a holder) for the rest of it,
+    /// from the first chunk we lack. `false`: nobody can right now.
+    fn switch_source(&self, file_id: &str) -> bool {
+        let Some(author) = self.inner.files.downloads.borrow().get(file_id).map(|d| d.author.clone()) else {
+            return false;
+        };
+        let Some(source) = self.pick_source(file_id, &author) else {
+            return false;
+        };
         let now = js_sys::Date::now();
-        let resumed: Vec<(String, u32, u8)> = self
-            .inner
-            .files
-            .downloads
-            .borrow_mut()
-            .iter_mut()
-            .filter(|(_, d)| d.author == remote)
-            .filter_map(|(id, d)| {
-                let since = d.paused_since.take()?;
+        let (from_chunk, progress) = {
+            let mut downloads = self.inner.files.downloads.borrow_mut();
+            let Some(d) = downloads.get_mut(file_id) else {
+                return false;
+            };
+            if let Some(since) = d.paused_since.take() {
                 d.paused_ms += now - since;
-                d.last_ui_update = now;
-                let next = d.reorder.next();
-                let progress = d.total.map_or(0, |total| (next as f64 / total as f64 * 100.0) as u8);
-                Some((id.clone(), next, progress))
-            })
-            .collect();
-        for (file_id, from_chunk, progress) in resumed {
-            log::info!("Resuming a download from chunk {from_chunk}");
-            self.set_file_status(&file_id, FileTransferStatus::Downloading { progress, speed_kb: 0, connections: 1 });
-            let request = RoomBody::FileRequest { to: remote.to_string(), file_id: file_id.clone(), from_chunk };
-            if !self.send_direct(remote, request) {
-                if let Some(d) = self.inner.files.downloads.borrow_mut().get_mut(&file_id) {
-                    d.paused_since = Some(now);
-                }
-                self.set_file_status(&file_id, FileTransferStatus::Paused { progress });
             }
+            d.last_ui_update = now;
+            d.source = source.clone();
+            d.routes_seen.clear();
+            let next = d.reorder.next();
+            (next, d.total.map_or(0, |total| (next as f64 / total as f64 * 100.0) as u8))
+        };
+        log::info!("Resuming a download from chunk {from_chunk} (from {})", crate::names::pubkey_tag(&source));
+        self.set_file_status(file_id, FileTransferStatus::Downloading { progress, speed_kb: 0, connections: 1 });
+        let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.to_string(), from_chunk };
+        if !self.send_direct(&source, request) {
+            self.pause_download(file_id);
+            return false;
         }
+        true
     }
 
-    /// `author` is back (from away, or after counting as gone): their cards can be
-    /// downloaded again.
-    pub(super) fn on_file_author_back(&self, author: &str) {
-        let offers = self.inner.files.offers.borrow();
-        self.inner.signals.messages.update(|msgs| {
-            for msg in msgs.iter_mut() {
-                let theirs = msg.file.as_ref().is_some_and(|f| offers.get(&f.file_id).is_some_and(|o| o.author == author));
-                if let Some(file) = msg.file.as_mut().filter(|f| theirs && f.status == FileTransferStatus::SenderLeft) {
-                    file.status = FileTransferStatus::Offered;
-                    msg.rev += 1;
-                }
-            }
-        });
+    // ---- Mirrors ----------------------------------------------------------------------
+
+    /// The file we can send under `file_id`: one we offered, or a copy we serve.
+    fn served_file(&self, file_id: &str) -> Option<web_sys::File> {
+        let files = &self.inner.files;
+        let own = files.outgoing.borrow().get(file_id).cloned();
+        own.or_else(|| files.mirrored.borrow().iter().find(|m| m.file_id == file_id).map(|m| m.file.clone()))
     }
 
-    /// `author` is no longer in the room (left, or away past the grace): their pending
-    /// offers can no longer be downloaded, and downloads paused waiting for them end.
-    pub(super) fn on_file_author_gone(&self, author: &str) {
-        self.on_folder_author_gone(author);
-        let waiting: Vec<String> = self
-            .inner
-            .files
-            .downloads
-            .borrow()
-            .iter()
-            .filter(|(_, d)| d.author == author)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for file_id in waiting {
-            self.abort_download(&file_id, FileTransferStatus::SenderLeft);
-        }
-        let theirs: Vec<String> = self
-            .inner
-            .files
-            .offers
-            .borrow()
-            .iter()
-            .filter(|(_, o)| o.author == author)
-            .map(|(id, _)| id.clone())
-            .collect();
-        if theirs.is_empty() {
+    /// Whom to ask for `file_id` right now: its author over an open link, else a member
+    /// that announced a copy, is linked with us and didn't send us bad bytes for it.
+    fn pick_source(&self, file_id: &str, author: &str) -> Option<String> {
+        let files = &self.inner.files;
+        let links = self.inner.links.borrow();
+        let bad = files.bad_sources.borrow();
+        let usable = |pk: &str| {
+            pk != self.inner.me && links.get(pk).is_some_and(|l| l.is_open()) && !bad.contains(&(file_id.to_string(), pk.to_string()))
+        };
+        files.board.borrow().source(file_id, author, usable)
+    }
+
+    /// Whether anyone in the room (present or away) can still send `file_id`: its author, or
+    /// a member that announced a copy.
+    fn has_holder(&self, file_id: &str, author: &str) -> bool {
+        let present = self.inner.present.borrow();
+        let absences = self.inner.absences.borrow();
+        let around = |pk: &str| pk != self.inner.me && (present.contains(pk) || absences.is_away(pk));
+        around(author) || self.inner.files.board.borrow().holders(file_id).into_iter().any(around)
+    }
+
+    /// We hold a verified copy of card `file_id`: serve it and tell the room. Not for cards
+    /// without a hash, files listed in a folder, or cards their author took back.
+    fn add_mirror(&self, file_id: &str, file: web_sys::File, in_ram: bool) {
+        let files = &self.inner.files;
+        let hashed = files.offers.borrow().get(file_id).is_some_and(|o| o.hash.is_some() && o.author != self.inner.me);
+        if self.inner.closed.get() || !hashed || self.is_folder_file(file_id) || files.gone_cards.borrow().contains(file_id) {
             return;
         }
+        if in_ram && file.size() as u64 > MIRROR_RAM_BUDGET {
+            return;
+        }
+        {
+            let mut mirrored = files.mirrored.borrow_mut();
+            mirrored.retain(|m| m.file_id != file_id);
+            mirrored.push(Mirrored { file_id: file_id.to_string(), file, in_ram });
+            // The oldest copies make room: past the list's size, and past the RAM budget.
+            let ram = |list: &Vec<Mirrored>| list.iter().filter(|m| m.in_ram).map(|m| m.file.size() as u64).sum::<u64>();
+            while mirrored.len() > MAX_MIRRORED {
+                mirrored.remove(0);
+            }
+            while ram(&mirrored) > MIRROR_RAM_BUDGET {
+                let Some(oldest) = mirrored.iter().position(|m| m.in_ram) else {
+                    break;
+                };
+                mirrored.remove(oldest);
+            }
+        }
+        log::info!("Keeping a copy of a file for the room");
+        self.publish_mirrors();
+    }
+
+    /// Tell the room which copies we serve (the whole list).
+    fn publish_mirrors(&self) {
+        let files = &self.inner.files;
+        let list: Vec<String> = files.mirrored.borrow().iter().map(|m| m.file_id.clone()).collect();
+        let seq = files.mirror_seq.get() + 1;
+        files.mirror_seq.set(seq);
+        self.publish(RoomBody::Mirrors { seq, files: list });
+    }
+
+    /// `author` announced the copies it serves.
+    pub(super) fn on_mirrors(&self, envelope: &RoomEnvelope, seq: u64, list: &[String]) {
+        let files = &self.inner.files;
+        if !files.board.borrow_mut().set(&envelope.author, seq, list) {
+            return;
+        }
+        files.mirror_reports.borrow_mut().insert(envelope.author.clone(), envelope.clone());
+        self.refresh_holders();
+        self.resume_paused();
+    }
+
+    /// Card `file_id` was withdrawn or deleted by its author: our copy of it goes too.
+    pub(super) fn on_card_gone(&self, file_id: &str) {
+        let files = &self.inner.files;
+        files.gone_cards.borrow_mut().insert(file_id.to_string());
+        let before = files.mirrored.borrow().len();
+        files.mirrored.borrow_mut().retain(|m| m.file_id != file_id);
+        if files.mirrored.borrow().len() == before {
+            return;
+        }
+        files.active_transfers.borrow_mut().retain(|(id, _), _| id != file_id);
+        let started = files.queue.borrow_mut().remove_file(file_id);
+        self.after_queue_change(started);
+        self.publish_mirrors();
+    }
+
+    /// Who holds what changed (an announcement, a member gone or back): the cards' Download
+    /// follows, and cards nobody can send any more say so.
+    fn refresh_holders(&self) {
+        let files = &self.inner.files;
+        self.inner.signals.file_holders.set(files.board.borrow().by_file());
+        let offers = files.offers.borrow();
+        let available: HashMap<String, bool> = offers
+            .iter()
+            .filter(|(_, o)| o.author != self.inner.me)
+            .map(|(id, o)| (id.clone(), self.has_holder(id, &o.author)))
+            .collect();
+        drop(offers);
         self.inner.signals.messages.update(|msgs| {
             for msg in msgs.iter_mut() {
-                if let Some(file) = msg.file.as_mut().filter(|f| theirs.contains(&f.file_id)) {
-                    if matches!(file.status, FileTransferStatus::Offered | FileTransferStatus::Queued { .. }) {
-                        file.status = FileTransferStatus::SenderLeft;
-                        msg.rev += 1;
-                    }
-                }
+                let Some(file) = msg.file.as_mut() else {
+                    continue;
+                };
+                let Some(available) = available.get(&file.file_id) else {
+                    continue;
+                };
+                let next = match (&file.status, available) {
+                    (FileTransferStatus::SenderLeft, true) => FileTransferStatus::Offered,
+                    (FileTransferStatus::Offered | FileTransferStatus::Queued { .. }, false) => FileTransferStatus::SenderLeft,
+                    _ => continue,
+                };
+                file.status = next;
+                msg.rev += 1;
             }
         });
+    }
+
+    /// The copies we serve, for the next session after a rekey.
+    pub(super) fn mirrored_files(&self) -> Vec<Mirrored> {
+        self.inner.files.mirrored.borrow().clone()
+    }
+
+    /// After a rekey: we still hold the copies we served, and say so in the new room.
+    pub(super) fn restore_mirrors(&self, mirrored: Vec<Mirrored>) {
+        if mirrored.is_empty() {
+            return;
+        }
+        *self.inner.files.mirrored.borrow_mut() = mirrored;
+        self.publish_mirrors();
+    }
+
+    /// We left: nothing is served any more.
+    pub(super) fn drop_mirrors(&self) {
+        self.inner.files.mirrored.borrow_mut().clear();
+    }
+
+    /// Test hook: the cards we serve a copy of.
+    #[cfg(feature = "e2e-hooks")]
+    pub(super) fn mirrored_ids(&self) -> Vec<String> {
+        self.inner.files.mirrored.borrow().iter().map(|m| m.file_id.clone()).collect()
+    }
+
+    /// `member` is back (from away, or after counting as gone): what it can send (its own
+    /// cards, its copies) can be downloaded again.
+    pub(super) fn on_file_author_back(&self, member: &str) {
+        let _ = member;
+        self.refresh_holders();
+    }
+
+    /// `member` is no longer in the room (left, or away past the grace): its copies are
+    /// gone with it. Downloads it was sending move to another holder, wait for one that is
+    /// away, or end when nobody has the file any more; cards nobody can send say so.
+    pub(super) fn on_file_author_gone(&self, member: &str) {
+        self.on_folder_author_gone(member);
+        let files = &self.inner.files;
+        files.board.borrow_mut().remove(member);
+        files.mirror_reports.borrow_mut().remove(member);
+        let affected: Vec<(String, String)> = files
+            .downloads
+            .borrow()
+            .iter()
+            .filter(|(_, d)| d.source == member || d.author == member || d.paused_since.is_some())
+            .map(|(id, d)| (id.clone(), d.author.clone()))
+            .collect();
+        for (file_id, author) in affected {
+            let waiting = files.downloads.borrow().get(&file_id).is_some_and(|d| d.source == member || d.paused_since.is_some());
+            if !waiting || self.switch_source(&file_id) {
+                continue;
+            }
+            if self.has_holder(&file_id, &author) {
+                self.pause_download(&file_id);
+            } else {
+                self.abort_download(&file_id, FileTransferStatus::SenderLeft);
+            }
+        }
+        self.refresh_holders();
     }
 
     pub(super) fn set_file_status(&self, file_id: &str, status: FileTransferStatus) {
@@ -1148,7 +1444,15 @@ fn next_status(current: &FileTransferStatus, status: FileTransferStatus) -> Opti
     })
 }
 
-async fn try_open_save_stream(suggested_name: &str) -> Option<JsValue> {
+/// The file behind a save-picker handle, to read it back.
+async fn file_of_handle(handle: &JsValue) -> Option<web_sys::File> {
+    let get: js_sys::Function = js_sys::Reflect::get(handle, &"getFile".into()).ok()?.dyn_into().ok()?;
+    let promise: js_sys::Promise = get.call0(handle).ok()?.dyn_into().ok()?;
+    JsFuture::from(promise).await.ok()?.dyn_into().ok()
+}
+
+/// Ask where to save: the picked file's handle and a stream to write it.
+async fn try_open_save_stream(suggested_name: &str) -> Option<(JsValue, JsValue)> {
     let win = window()?;
     let picker: js_sys::Function = js_sys::Reflect::get(&win, &"showSaveFilePicker".into()).ok()?.dyn_into().ok()?;
     let opts = js_sys::Object::new();
@@ -1157,7 +1461,8 @@ async fn try_open_save_stream(suggested_name: &str) -> Option<JsValue> {
     let handle = JsFuture::from(promise).await.ok()?;
     let create: js_sys::Function = js_sys::Reflect::get(&handle, &"createWritable".into()).ok()?.dyn_into().ok()?;
     let promise: js_sys::Promise = create.call0(&handle).ok()?.dyn_into().ok()?;
-    JsFuture::from(promise).await.ok()
+    let writable = JsFuture::from(promise).await.ok()?;
+    Some((handle, writable))
 }
 
 /// Call `write(arg)` / `close()` / `abort()` on a `FileSystemWritableFileStream`.
@@ -1258,7 +1563,7 @@ pub fn save_blob(blob: &web_sys::Blob, name: &str) {
     let (blob, name) = (blob.clone(), name.to_string());
     wasm_bindgen_futures::spawn_local(async move {
         // Closing the picker saves nothing, as for any download.
-        if let Some(writable) = try_open_save_stream(&name).await {
+        if let Some((_, writable)) = try_open_save_stream(&name).await {
             if call_stream_method(&writable, "write", Some(&blob.into())).await.is_ok() {
                 let _ = call_stream_method(&writable, "close", None).await;
             } else {

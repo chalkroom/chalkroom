@@ -987,6 +987,7 @@ mod tests {
                 caption: None,
                 media: None,
                 folder: None,
+                hash: None,
             },
         )
     }
@@ -1177,6 +1178,7 @@ mod tests {
                     caption: None,
                     media: Some(media),
                     folder: None,
+                    hash: None,
                 },
             )
         };

@@ -30,6 +30,9 @@ pub struct StagedFile {
     pub media: Option<MediaInfo>,
     /// The preview is still being made: Send waits for it.
     pub preparing: bool,
+    /// The file's content hash (`protocol::mirror`), with which members who downloaded it
+    /// can serve it too. `None` for files too large to read through first.
+    pub hash: Option<String>,
     /// A JPEG that records where it was taken.
     pub gps: bool,
 }
@@ -62,10 +65,21 @@ pub fn stage(staged: RwSignal<Vec<StagedFile>, LocalStorage>, files: Vec<File>) 
         let kind = media_family(&mime);
         let jpeg = preview_type(&mime) == Some("image/jpeg");
         let url = kind.and_then(|_| web_sys::Url::create_object_url_with_blob(&file).ok());
+        // Read once to hash it, unless it is very large.
+        let hashed = file.size() <= crate::session::MIRROR_MAX_BYTES;
         staged.update(|s| {
-            s.push(StagedFile { key, file: file.clone(), url: url.clone(), kind, media: None, preparing: kind.is_some(), gps: false })
+            s.push(StagedFile {
+                key,
+                file: file.clone(),
+                url: url.clone(),
+                kind,
+                media: None,
+                preparing: kind.is_some() || hashed,
+                gps: false,
+                hash: None,
+            })
         });
-        if kind.is_none() {
+        if kind.is_none() && !hashed {
             continue;
         }
         wasm_bindgen_futures::spawn_local(async move {
@@ -74,10 +88,15 @@ pub fn stage(staged: RwSignal<Vec<StagedFile>, LocalStorage>, files: Vec<File>) 
                 _ => None,
             };
             let gps = jpeg && has_gps(&file).await;
+            let hash = if hashed { crate::session::hash_blob(&file).await } else { None };
             staged.update(|s| {
+                // The photo may have been replaced meanwhile (Remove location hashes its own).
                 if let Some(item) = s.iter_mut().find(|i| i.key == key) {
                     item.media = media;
                     item.gps = gps;
+                    if item.file == file {
+                        item.hash = hash;
+                    }
                     item.preparing = false;
                 }
             });
@@ -108,8 +127,10 @@ pub fn remove_location(staged: RwSignal<Vec<StagedFile>, LocalStorage>, key: u64
             log::warn!("Could not remove the location from this photo");
             return;
         };
+        let hash = crate::session::hash_blob(&clean).await;
         staged.update(|s| {
             if let Some(item) = s.iter_mut().find(|i| i.key == key) {
+                item.hash = hash;
                 if let Some(url) = item.url.take() {
                     let _ = web_sys::Url::revoke_object_url(&url);
                 }

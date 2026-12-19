@@ -1,4 +1,4 @@
-.PHONY: all build build-client build-client-e2e build-server build-relay build-host-agent relay-image test test-rust test-worker test-e2e serve serve-http deploy-cloudflare clean
+.PHONY: captions-model all build build-client build-client-e2e build-server build-relay build-host-agent relay-image test test-rust test-worker test-e2e serve serve-http deploy-cloudflare clean
 
 all: build test
 
@@ -8,11 +8,20 @@ build-client:
 	@echo "==> Building WebAssembly client with Trunk..."
 	cd crates/client && trunk build index.html --release
 
+# The speech model for local captions (quantized Whisper tiny, multilingual, ~40 MB): served
+# by builds made afterwards at ./models/whisper-tiny.gguf. Optional for a site (members can
+# pick the file themselves), needed by the captions tests.
+CAPTIONS_MODEL_URL ?= https://huggingface.co/lmz/candle-whisper/resolve/main/model-tiny-q80.gguf
+captions-model:
+	@test -s crates/client/models/whisper-tiny.gguf || { echo "==> Downloading the captions speech model..."; \
+		curl -fL --retry 3 -o crates/client/models/whisper-tiny.gguf.part $(CAPTIONS_MODEL_URL) && \
+		mv crates/client/models/whisper-tiny.gguf.part crates/client/models/whisper-tiny.gguf; }
+
 build-host-agent:
 	@echo "==> Building dchat-host (remote-control companion app)..."
 	cargo build -p host-agent --release
 
-build-client-e2e:
+build-client-e2e: captions-model
 	@echo "==> Building WebAssembly client with E2E test hooks (dist-e2e, never deployed)..."
 	cd crates/client && DCHAT_HOST_DOWNLOAD_URL=https://downloads.example.test/dchat-host trunk build index.html --release --features e2e-hooks --dist dist-e2e
 

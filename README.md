@@ -92,6 +92,14 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 
 **Versions**: members connect only with members running the same dchat protocol version. If someone in the room has a newer version, you see *Someone in this room is using a newer version of dchat* with a **Reload** button; reloading loads the latest version and keeps the room link (like any reload, it clears this tab's chat). Members on the newer version see a short notice instead. Updates that only change the interface don't affect who can connect.
 
+**Lobby (waiting room)**: a room is created either *without lobby* (the default: anyone with the link joins) or *with lobby*, under **Who can join** on the create form. With a lobby, the invite link only lets people *ask*. Each person waits on a *Waiting to be let in* screen while every admin in the room sees *“Name asks to join the room”* with **Let in** and **Decline**. A link that leaks no longer opens the room by itself. What lets a member in stays in that tab's memory, so a reload asks again; the admin link (🔑 Copy Admin Link) walks straight in. An admin has to be in the room to let anyone in, and people choose their own name when asking, so check who is asking through another channel when it matters. Works together with a password (the door then needs the password too).
+
+**Captions (in your tab only)**: 💬 in the voice controls writes out what the others say, and 📝 on a voice message writes that message out. A small speech model (Whisper tiny, about 40 MB) runs inside your browser tab: the audio is never sent anywhere for it, nobody else sees your captions or knows you use them, and nothing is saved. The model comes from the dchat site you are on when its host offers it, or from a model file you pick yourself; dchat never downloads it from anyone else. It is a small model: expect a delay of a few seconds and some mistakes.
+
+**Mesh map**: 🕸️ in the top bar draws who is connected directly with whom: one line per direct link, each member colored by how you reach them (directly, through others, still connecting, away), with the admins, the members that stay on the relays and those in voice marked. Tap a member to highlight their links. It is drawn in your tab from what members already report; nothing new is sent.
+
+**Files outlive their sender**: every member who downloads a file (or views a picture, video or voice message) keeps serving it to the others, so it stays available after its sender left, for as long as someone in the room still holds it. Cards show `+N copies` when others hold the file. Each copy is checked against a fingerprint in the sender's signed card, so nobody can pass on an altered file. Files over 1 GB and files inside shared folders still come from their sender only.
+
 **History (always on)**: whoever joins sees the room's conversation as the members see it: every message with its latest edit, reactions and file cards (*Download* while the sender is still in the room), minus deleted messages, with the names of members who already left. There is nothing to switch on, and no way to switch it off: anyone who gets in with the link (and password) can read what the room still holds, so start a new room for a fresh one. Members keep the conversation in memory only (never on disk, up to 32 MB each; the oldest messages go first) and compare what they hold on every new connection, so a member whose connection dropped for a while also gets what it missed. *Loading earlier messages…* shows while that runs; chat keeps working meanwhile. Messages travel as their authors' signed originals, bound to this room, so no member can alter them or replay messages from another room. A kick or **🔄 New Link** carries the conversation into the new room (the kicked member's earlier messages stay). It disappears when the last member leaves.
 
 ### Chat Extras
@@ -234,6 +242,7 @@ Everything after `#` stays in the browser and is never sent to any server.
 | `stun` | `stun=stun:stun.example.com:3478` | The room's STUN server(s), comma-separated. Without it, the host's STUN is used, and only if there is none, Google's |
 | `hideip` | `hideip=1` | Connect only through TURN, so members never see each other's IP addresses (needs a TURN server) |
 | `pw` | `pw=q8Zt…` | Password room: random salt; the room key also needs the password, which is never in the link |
+| `ask` | `ask=1` | Waiting room: the link only lets people ask; an admin lets each one in |
 
 ### When Members Can't Connect Directly (NAT)
 

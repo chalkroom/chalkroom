@@ -4,6 +4,7 @@
 
 mod admin;
 mod control;
+mod door;
 mod tunnel;
 mod extras;
 mod file_links;
@@ -17,7 +18,7 @@ mod routing;
 mod succession;
 mod sync;
 
-pub use files::{save_blob, save_finished, start_save};
+pub use files::{hash_blob, save_blob, save_finished, start_save, Mirrored, MIRROR_MAX_BYTES};
 
 use crate::mesh::{LinkEvent, LinkEventHandler, PeerLink, SignalOut};
 use crate::names::pubkey_tag;
@@ -40,7 +41,7 @@ use protocol::routing::RouteBudget;
 use protocol::succession::Succession;
 use protocol::crypto::{decrypt_json, encrypt_json};
 use protocol::{
-    admin_proof_message, hash_room_topic, password_room_topic, plan_ice, verify_message, EncryptedPayload, GossipDedup, IcePlan,
+    admin_proof_message, admission, hash_room_topic, password_room_topic, plan_ice, verify_message, EncryptedPayload, GossipDedup, IcePlan,
     Member, NostrBurnerKey, RoomBody, RoomEnvelope, RoomParams, Roster, SignalPayload, FALLBACK_STUN_URL, KEY_LENGTH,
 };
 use std::cell::{Cell, RefCell};
@@ -129,6 +130,12 @@ pub struct SessionSignals {
     /// The shared folder being browsed, and the status of each of its files we pulled.
     pub folder_view: RwSignal<Option<crate::state::FolderView>>,
     pub folder_status: RwSignal<HashMap<String, crate::state::FileTransferStatus>>,
+    /// The link graph and introducers, for the mesh map.
+    pub mesh: WriteSignal<crate::state::MeshUi>,
+    /// Members that announced a verified copy of each file card, by file id.
+    pub file_holders: RwSignal<HashMap<String, Vec<String>>>,
+    /// As an admin of a waiting room: people asking to be let in, oldest first.
+    pub join_requests: WriteSignal<Vec<crate::state::JoinRequestUi>>,
 }
 
 #[derive(Clone)]
@@ -151,6 +158,11 @@ struct Inner {
     topic: String,
     relay_urls: Vec<String>,
     pool: RefCell<Option<Rc<NostrRelayPool>>>,
+    /// A waiting room (`door.rs`): the key the invite link leads to, the pool an admin keeps
+    /// on the door's topic, and the join requests it holds.
+    door_key: Option<[u8; KEY_LENGTH]>,
+    door_pool: RefCell<Option<Rc<NostrRelayPool>>>,
+    door: RefCell<admission::Door>,
     /// Bumped on every pool opened or closed: a replaced pool's events are ignored.
     pool_generation: Cell<u32>,
     relay_role: RefCell<RelayRole>,
@@ -242,6 +254,9 @@ impl RoomSession {
     /// Join `room_id`. `carry` comes from the previous session when an admin moved the room
     /// here from another link. `host_ice` are extra ICE servers the host offered (see `ice.rs`).
     /// `hide_mine`: this member's connections go through TURN only (its IP hidden from members).
+    /// `door`: in a waiting room, the key its invite link leads to (`key` is the room's own),
+    /// and the identity an admin let in at the door, which becomes our session identity.
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         room_id: String,
         key: [u8; KEY_LENGTH],
@@ -250,17 +265,25 @@ impl RoomSession {
         carry: Option<SessionCarry>,
         host_ice: Option<js_sys::Array>,
         hide_mine: bool,
+        door: Option<([u8; KEY_LENGTH], Option<Rc<NostrBurnerKey>>)>,
     ) -> Result<Self, String> {
         // A folder browser belongs to the session it was opened in.
         signals.folder_view.set(None);
         signals.folder_status.update(|statuses| statuses.clear());
+        signals.join_requests.set(Vec::new());
+        let (door_key, admitted_identity) = door.map_or((None, None), |(key, identity)| (Some(key), identity));
         let params = RoomParams::from_fragment(&current_fragment());
         let migrated = carry.is_some();
         let services = carry.as_ref().map(|c| c.services.clone()).unwrap_or_default();
+        let mirrored = carry.as_ref().map(|c| c.mirrored.clone()).unwrap_or_default();
+        signals.file_holders.set(HashMap::new());
         let (identity, shared_files, shared_folders, first_seen, forwarders) = match carry {
             Some(carry) => (carry.identity, carry.shared_files, carry.shared_folders, carry.first_seen, carry.forwarders),
             None => (
-                Rc::new(NostrBurnerKey::generate().map_err(|e| e.to_string())?),
+                match admitted_identity {
+                    Some(identity) => identity,
+                    None => Rc::new(NostrBurnerKey::generate().map_err(|e| e.to_string())?),
+                },
                 HashMap::new(),
                 HashMap::new(),
                 Default::default(),
@@ -282,9 +305,10 @@ impl RoomSession {
 
         let (rtc_config, ice_plan) = build_rtc_config(&params, host_ice.as_ref(), hide_mine);
         let hide_mine = hide_mine && !params.hide_ip;
-        let topic = match params.password_salt {
-            Some(_) => password_room_topic(&room_id, &key),
-            None => hash_room_topic(&room_id),
+        let topic = match (door_key, &params.password_salt) {
+            (Some(_), _) => admission::admitted_room_topic(&room_id, &key),
+            (None, Some(_)) => password_room_topic(&room_id, &key),
+            (None, None) => hash_room_topic(&room_id),
         };
         signals.no_turn.set(ice_plan.relay_only && !ice_plan.has_turn);
         let session = Self {
@@ -301,6 +325,9 @@ impl RoomSession {
                 topic,
                 relay_urls: get_default_relays(),
                 pool: RefCell::new(None),
+                door_key,
+                door_pool: RefCell::new(None),
+                door: RefCell::new(admission::Door::default()),
                 pool_generation: Cell::new(0),
                 relay_role: RefCell::new(RelayRole::default()),
                 introducer: Cell::new(false),
@@ -371,6 +398,8 @@ impl RoomSession {
             admin_proof,
         });
         session.publish_link_state();
+        // After our Hello: the copies of members' files we still hold from the previous room.
+        session.restore_mirrors(mirrored);
 
         session.start_ticker();
         session.start_typing_ticker();
@@ -379,6 +408,7 @@ impl RoomSession {
         session.install_e2e_hooks();
         // Alone so far: on the relays (`update_relay_role`, at the end of every recompute).
         session.recompute();
+        session.door_tick();
         Ok(session)
     }
 
@@ -408,6 +438,8 @@ impl RoomSession {
         self.inner.succession.borrow_mut().clear_dormant();
         self.inner.admin_key.borrow_mut().take();
         self.close_all_file_links();
+        self.drop_mirrors();
+        self.close_door();
         for (_, link) in self.inner.links.borrow_mut().drain() {
             link.close();
         }
@@ -489,8 +521,8 @@ impl RoomSession {
                 }
             }
             SignalPayload::PeerLeft => self.remove_member(&from),
-            // Relays only (`on_relay_signal`).
-            SignalPayload::RekeyForward { .. } => {}
+            // Relays only (`on_relay_signal`), and a waiting room's door (`door.rs`).
+            SignalPayload::RekeyForward { .. } | SignalPayload::JoinRequest { .. } | SignalPayload::JoinAnswer { .. } => {}
         }
     }
 
@@ -716,11 +748,12 @@ impl RoomSession {
         let voices = self.inner.lounge.envelopes.borrow();
         let controls = self.inner.control.envelopes.borrow();
         let services = self.inner.tunnel.envelopes.borrow();
+        let mirrors = self.inner.files.mirror_reports.borrow();
         let newer = self.inner.newer_version.borrow();
         // After the Hellos (the wipe is obeyed only from a member known as an admin): a
         // member who links with us between a wipe and our leaving learns the room ended.
         let wiped = self.inner.wiped.borrow();
-        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(services.values()).chain(newer.iter()).chain(wiped.iter()) {
+        for envelope in hellos.values().chain(reports.values()).chain(voices.values()).chain(controls.values()).chain(services.values()).chain(mirrors.values()).chain(newer.iter()).chain(wiped.iter()) {
             if let Some(frame) = self.encode(envelope) {
                 link.send(&frame);
             }
@@ -851,6 +884,7 @@ impl RoomSession {
                 }
             }
             RoomBody::Chat { .. } | RoomBody::FileOffer { .. } => self.on_logged(envelope),
+            RoomBody::Mirrors { seq, files } => self.on_mirrors(envelope, *seq, files),
             RoomBody::Typing
             | RoomBody::Reaction { .. }
             | RoomBody::Edit { .. }
@@ -1055,7 +1089,7 @@ impl RoomSession {
         let mut members: Vec<&Member> =
             roster.members().filter(|m| present.contains(&m.pubkey) || away.contains(&m.pubkey)).collect();
         members.sort_by_key(|m| (m.pubkey != me, m.join_ts, m.pubkey.clone()));
-        let members_ui = members
+        let members_ui: Vec<MemberUi> = members
             .into_iter()
             .map(|m| {
                 let link = if m.pubkey == me {
@@ -1078,9 +1112,22 @@ impl RoomSession {
                 }
             })
             .collect();
+        // The mesh map: every pair of listed members that report a link to each other.
+        let mut edges = Vec::new();
+        for (i, a) in members_ui.iter().enumerate() {
+            for b in &members_ui[i + 1..] {
+                // An away member's last report is stale: it holds no link now.
+                if a.link != LinkUi::Away && b.link != LinkUi::Away && roster.linked(&a.pubkey, &b.pubkey) {
+                    let (low, high) = if a.pubkey <= b.pubkey { (&a.pubkey, &b.pubkey) } else { (&b.pubkey, &a.pubkey) };
+                    edges.push((low.clone(), high.clone()));
+                }
+            }
+        }
+        edges.sort();
         drop(links);
         drop(roster);
 
+        self.inner.signals.mesh.set(crate::state::MeshUi { edges, introducers: self.introducers() });
         self.inner.signals.members.set(members_ui);
         for notice in notices {
             self.push_notice(notice);
@@ -1320,6 +1367,7 @@ impl RoomSession {
             s.tunnel_tick();
             s.sync_tick();
             s.succession_tick();
+            s.door_tick();
         }) as Box<dyn FnMut()>);
         if let Some(w) = window() {
             if let Ok(h) = w.set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), TICK_MS) {
@@ -1558,6 +1606,20 @@ impl RoomSession {
         let requests = Closure::wrap(Box::new(move || s.inner.files.requests_sent.get()) as Box<dyn Fn() -> u32>);
         let _ = js_sys::Reflect::set(&hooks, &"fileRequestsSent".into(), requests.as_ref());
         requests.forget();
+
+        // The cards this tab serves a verified copy of.
+        let s = self.clone();
+        let mirrored = Closure::wrap(Box::new(move || {
+            s.mirrored_ids().into_iter().map(JsValue::from).collect::<js_sys::Array>().into()
+        }) as Box<dyn Fn() -> JsValue>);
+        let _ = js_sys::Reflect::set(&hooks, &"mirroredFiles".into(), mirrored.as_ref());
+        mirrored.forget();
+
+        // Serve our copies with a flipped byte in every chunk (a dishonest mirror).
+        let s = self.clone();
+        let corrupt = Closure::wrap(Box::new(move |on: bool| s.inner.files.corrupt_mirrors.set(on)) as Box<dyn Fn(bool)>);
+        let _ = js_sys::Reflect::set(&hooks, &"corruptMirrors".into(), corrupt.as_ref());
+        corrupt.forget();
         self.install_file_link_hooks(&hooks);
 
         // Send remote-control input (JSON `InputEvent`s) to a sharer, bypassing our own rights.

@@ -6,3 +6,4 @@ crates/client/dist/
 crates/client/dist-e2e/
 .wrangler/
 .dev.vars
+crates/client/models/*.gguf
