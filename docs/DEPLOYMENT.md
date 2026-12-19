@@ -143,6 +143,13 @@ Worker unit tests need no account: `node --test worker/` (or `make test-worker`)
 - Rate limit: 20 `/ice-servers` requests per minute per IP (`ratelimits` in `wrangler.jsonc`; the period must be 10 or 60 seconds). Many mobile users share an IP, so don't set it much lower.
 - Serving the static site is free on Workers.
 
+### Captions model (optional, any host)
+Local captions need a 40 MB speech model. A site can offer it so members load it with one click; without it, each member has to pick the model file from their own disk.
+
+- Run `make captions-model` before building: it downloads a quantized Whisper tiny into `crates/client/models/whisper-tiny.gguf` (git ignores it), and the build then serves it at `./models/whisper-tiny.gguf`. In a GitHub Actions build, add that step before `trunk build`.
+- Cloudflare Workers assets allow 25 MiB per file: use the smaller model there, `make captions-model CAPTIONS_MODEL_URL=https://huggingface.co/lmz/candle-whisper/resolve/main/model-tiny-q40.gguf` (23 MB, a little less accurate).
+- Members' browsers fetch the model from your site only; the download from Hugging Face happens once, on the machine that builds.
+
 ### Rotating the TURN key
 Create a new TURN key, update the two Worker secrets (step 5), then delete the old key in **Realtime → TURN**. Credentials already issued stop working when they expire or when the old key is deleted.
 

@@ -8,7 +8,7 @@
 
 use crate::held_media::{HeldMedia, AUTO_LOAD_BYTES, INLINE_MAX_BYTES, MAX_REFRESHES};
 use crate::i18n::{t, Language};
-use crate::state::{format_file_size, ChatMessageUi, FileOfferInfo, FileTransferStatus, LinkUi, MemberUi};
+use crate::state::{format_file_size, ChatMessageUi, FileOfferInfo, FileTransferStatus, MemberUi};
 use crate::FileAction;
 use leptos::html;
 use leptos::prelude::*;
@@ -262,7 +262,14 @@ pub fn media_card(
     };
     let reachable = {
         let author = author.clone();
-        Memo::new(move |_| ctx.members.with(|m| m.iter().any(|x| x.pubkey == author && x.link == LinkUi::Direct)))
+        let holders = use_context::<crate::state::FileHolders>();
+        let id = file.file_id.clone();
+        Memo::new(move |_| {
+            ctx.members.with(|m| match holders {
+                Some(holders) => holders.0.with(|h| crate::state::file_reachable(m, h.get(&id), &author)),
+                None => crate::state::file_reachable(m, None, &author),
+            })
+        })
     };
     // Small media loads by itself once its card is on screen (and its author reachable).
     let visible = RwSignal::new(false);
@@ -527,6 +534,44 @@ fn voice_bubble(
             Some(FileTransferStatus::Downloading { .. } | FileTransferStatus::Queued { .. } | FileTransferStatus::Paused { .. })
         )
     };
+    // Written out by the speech model in this tab, on request.
+    let captions = use_context::<crate::captions::Captions>();
+    let transcribe = captions.map(|captions| {
+        let id = id.clone();
+        let working = {
+            let id = id.clone();
+            move || captions.transcripts.with(|all| all.get(&id).is_some_and(|t| t.working))
+        };
+        view! {
+            <button class="voice-transcribe-btn" disabled=move || !ready() || working()
+                title=move || t(lang.get(), "captions_transcribe")
+                on:click=move |_| {
+                    if let Some(url) = url.get_untracked() {
+                        captions.transcribe_voice(id.clone(), url);
+                    }
+                }>
+                "📝"
+            </button>
+        }
+    });
+    let transcript = captions.map(|captions| {
+        let id = id.clone();
+        move || {
+            captions.transcripts.with(|all| all.get(&id).cloned()).map(|written| {
+                let text = if written.failed {
+                    t(lang.get(), "captions_transcript_failed").to_string()
+                } else if written.working {
+                    format!("{} …", written.text).trim_start().to_string()
+                } else if written.text.is_empty() {
+                    t(lang.get(), "captions_no_speech").to_string()
+                } else {
+                    written.text.clone()
+                };
+                let state = if written.failed { "failed" } else if written.working { "working" } else { "done" };
+                view! { <div class="voice-transcript" dir="auto" data-state=state>{text}</div> }
+            })
+        }
+    });
     view! {
         <div class="voice-bubble" node_ref=bubble class:playing=playing>
             <button class="voice-play" disabled=move || !ready()
@@ -550,6 +595,7 @@ fn voice_bubble(
             <button class="voice-speed" title=move || t(lang.get(), "voice_speed") on:click=cycle_speed>
                 {move || match speed.get() { 0 => "1×", 1 => "1.5×", _ => "2×" }}
             </button>
+            {transcribe}
             {move || url.get().filter(|_| playable).map(|src| {
                 let (id, mime) = (id.clone(), mime.clone());
                 view! {
@@ -575,6 +621,7 @@ fn voice_bubble(
                 }
             })}
         </div>
+        {transcript}
     }
 }
 

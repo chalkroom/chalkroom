@@ -48,7 +48,11 @@ self.addEventListener("fetch", (event) => {
     event.request.method !== "GET" ||
     url.pathname === "/ws" ||
     url.pathname === "/health" ||
-    url.pathname.endsWith("/ice-servers")
+    url.pathname.endsWith("/ice-servers") ||
+    // The captions worker keeps fixed file names (the page loads it by name): never cached
+    // here, so a new build is never paired with an old worker. Same for the speech model.
+    url.pathname.includes("/captions-worker") ||
+    url.pathname.includes("/models/")
   ) {
     return;
   }

@@ -66,7 +66,21 @@ class DchatVoiceTap extends AudioWorkletProcessor {
 }
 registerProcessor("dchat-voice-tap", DchatVoiceTap);
 "#;
-const TAP_NAME: &str = "dchat-voice-tap";
+pub const TAP_NAME: &str = "dchat-voice-tap";
+
+/// Load the tap into `ctx`'s audio thread (also used by live captions).
+pub async fn add_tap_module(ctx: &AudioContext) -> Result<(), JsValue> {
+    let bag = web_sys::BlobPropertyBag::new();
+    bag.set_type("text/javascript");
+    let module = Blob::new_with_str_sequence_and_options(&js_sys::Array::of1(&TAP_JS.into()), &bag)?;
+    let url = web_sys::Url::create_object_url_with_blob(&module)?;
+    let loaded = match ctx.audio_worklet()?.add_module(&url) {
+        Ok(promise) => JsFuture::from(promise).await.map(|_| ()),
+        Err(err) => Err(err),
+    };
+    let _ = web_sys::Url::revoke_object_url(&url);
+    loaded
+}
 
 /// A finished recording, waiting for Send or Discard.
 #[derive(Clone, Debug, PartialEq)]
@@ -76,6 +90,8 @@ pub struct Take {
     pub url: String,
     pub duration_ms: u64,
     pub waveform: Vec<u8>,
+    /// The recording's content hash (`protocol::mirror`): members who heard it keep serving it.
+    pub hash: String,
 }
 
 impl Take {
@@ -229,16 +245,7 @@ impl Recorder {
 
     async fn begin(self, track: MediaStreamTrack, ctx: AudioContext) -> Result<(), JsValue> {
         let _ = ctx.resume();
-        let bag = web_sys::BlobPropertyBag::new();
-        bag.set_type("text/javascript");
-        let module = Blob::new_with_str_sequence_and_options(&js_sys::Array::of1(&TAP_JS.into()), &bag)?;
-        let url = web_sys::Url::create_object_url_with_blob(&module)?;
-        let loaded = match ctx.audio_worklet()?.add_module(&url) {
-            Ok(promise) => JsFuture::from(promise).await.map(|_| ()),
-            Err(err) => Err(err),
-        };
-        let _ = web_sys::Url::revoke_object_url(&url);
-        loaded?;
+        add_tap_module(&ctx).await?;
         // Cancelled while the module loaded.
         let Phase::Starting { held } = self.phase.get_untracked() else {
             track.stop();
@@ -402,7 +409,9 @@ impl Recorder {
             let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(&mp3[..]));
             let blob = Blob::new_with_u8_array_sequence_and_options(&parts, &bag).ok()?;
             let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
-            Some(Take { blob, url, duration_ms, waveform })
+            let mut hasher = protocol::mirror::ContentHasher::default();
+            hasher.update(&mp3);
+            Some(Take { blob, url, duration_ms, waveform, hash: hasher.finish() })
         });
         match take {
             Some(take) => self.phase.set(Phase::Review(take)),

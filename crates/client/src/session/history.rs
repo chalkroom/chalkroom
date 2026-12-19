@@ -57,8 +57,15 @@ impl RoomSession {
                     });
                 }
                 // Live withdrawals go through `on_file_message`, which also stops a download.
-                Effect::Withdrawn(target) if mode == Mode::History => self.set_file_status(&target, FileTransferStatus::Withdrawn),
-                Effect::Deleted(target) => self.inner.signals.messages.update(|msgs| msgs.retain(|m| m.id != target)),
+                Effect::Withdrawn(target) if mode == Mode::History => {
+                    self.set_file_status(&target, FileTransferStatus::Withdrawn);
+                    self.on_card_gone(&target);
+                }
+                Effect::Deleted(target) => {
+                    // A deleted card is no longer served by anyone holding a copy.
+                    self.on_card_gone(&target);
+                    self.inner.signals.messages.update(|msgs| msgs.retain(|m| m.id != target));
+                }
                 Effect::Named(author) if mode == Mode::History => self.name_from_log(&author),
                 Effect::Withdrawn(_) | Effect::Named(_) => {}
             }

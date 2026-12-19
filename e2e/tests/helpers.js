@@ -34,11 +34,12 @@ export async function newMember(browser, label) {
 }
 
 /** Create a room from the lobby. Returns the creator's URL, which is the admin link. */
-export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password } = {}) {
+export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask } = {}) {
   await page.goto('/');
   await page.locator('#create-room-btn').waitFor();
   if (name !== undefined) await page.locator('#name-input').fill(name);
   if (hideIp) await page.locator('#hide-ip-checkbox').check();
+  if (ask) await page.locator('#lobby-on').check();
   if (password !== undefined) {
     // Password rooms are opt-in: the box appears once this is ticked.
     await page.locator('#password-checkbox').check();
@@ -68,6 +69,21 @@ export async function joinRoom(page, url, name, { password } = {}) {
   if (password !== undefined) await page.locator('#password-input').fill(password);
   await page.locator('#enter-room-btn').click();
   await expect(page.locator('.status-indicator')).toBeVisible();
+}
+
+/** Open a waiting room's invite and ask to be let in: the page then waits for an admin. */
+export async function askToJoin(page, url, name, { password } = {}) {
+  await page.goto(url);
+  await page.locator('#enter-room-btn').waitFor();
+  await page.locator('#name-input').fill(name);
+  if (password !== undefined) await page.locator('#password-input').fill(password);
+  await page.locator('#enter-room-btn').click();
+  await expect(page.locator('.room-waiting')).toBeVisible({ timeout: 10000 });
+}
+
+/** The admin's prompt for the person asking to join as `name`. */
+export function joinPrompt(page, name) {
+  return page.locator('.join-prompt', { hasText: name });
 }
 
 export async function sendMessage(page, text) {

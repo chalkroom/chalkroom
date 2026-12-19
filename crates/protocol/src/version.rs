@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 13;
+pub const PROTOCOL_VERSION: u32 = 15;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -92,6 +92,7 @@ mod tests {
     use crate::keycodes::DomCode;
     use crate::password::{password_room_key, password_room_topic, stretch_password};
     use crate::chat_log;
+    use crate::admission;
     use crate::tunnel::{self, Frame, ServiceEnd, ServiceInfo};
     use crate::folder::{self, FolderEntry, FolderInfo};
     use crate::media::{self, MediaInfo, MediaKind, Thumbnail, WAVEFORM_BARS};
@@ -102,7 +103,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (13, "110e0a091a73c4f7d551b042c8643d5ecf17589641c97c6f3e3b6203f1fe7ff2");
+    const RECORDED: (u32, &str) = (15, "a4fd3f11b9462552d588b570639f164f303af524cdfbb6e4979bcf85b51de148");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -115,6 +116,7 @@ mod tests {
             RelaySignal::Presence,
             RelaySignal::PeerLeft,
             RelaySignal::Sealed { to: "b".into(), sealed: sealed() },
+            RelaySignal::JoinRequest { name: "Ana".into() },
         ]
     }
 
@@ -127,6 +129,7 @@ mod tests {
             RelaySignal::Presence => "Presence",
             RelaySignal::PeerLeft => "PeerLeft",
             RelaySignal::Sealed { .. } => "Sealed",
+            RelaySignal::JoinRequest { .. } => "JoinRequest",
         }
     }
 
@@ -156,6 +159,11 @@ mod tests {
                     sig: "sig".into(),
                 }),
             },
+            SignalPayload::JoinRequest { name: "Ana".into() },
+            SignalPayload::JoinAnswer {
+                to: "b".into(),
+                decision: admission::JoinDecision { secret: Some("s".into()), proof: "p".into() },
+            },
         ]
     }
 
@@ -167,6 +175,8 @@ mod tests {
             SignalPayload::IceBatch { .. } => "IceBatch",
             SignalPayload::PeerLeft => "PeerLeft",
             SignalPayload::RekeyForward { .. } => "RekeyForward",
+            SignalPayload::JoinRequest { .. } => "JoinRequest",
+            SignalPayload::JoinAnswer { .. } => "JoinAnswer",
         }
     }
 
@@ -208,6 +218,7 @@ mod tests {
                     waveform: Some(vec![5; WAVEFORM_BARS]),
                 }),
                 folder: Some(FolderInfo { files: 9 }),
+                hash: Some("ab".repeat(32)),
             },
             RoomBody::FolderList { to: "b".into(), folder_id: "f".into(), path: "a/b".into(), from: 200 },
             RoomBody::FolderPage {
@@ -269,6 +280,7 @@ mod tests {
     fn body_kind(body: &RoomBody) -> &'static str {
         match body {
             RoomBody::Hello { .. } => "Hello",
+            RoomBody::Mirrors { .. } => "Mirrors",
             RoomBody::LinkState { .. } => "LinkState",
             RoomBody::Chat { .. } => "Chat",
             RoomBody::VoiceState { .. } => "VoiceState",
@@ -344,6 +356,18 @@ mod tests {
             relay_role::KNOCK_AGAIN_MS
         ));
         wire.push(hash_room_topic("r"));
+        // Waiting rooms: the room key and topic behind the door, and the door's pace.
+        let admitted = admission::admitted_room_key(&[1; 32], &admission::admission_secret(&crate::nostr::NostrBurnerKey::from_secret_hex(&"01".repeat(32)).unwrap()));
+        wire.push(format!(
+            "{} {} {} {} {} {} {}",
+            hex::encode(admitted),
+            admission::admitted_room_topic("r", &admitted),
+            admission::REQUEST_EVERY_MS,
+            admission::REQUEST_EXPIRES_MS,
+            admission::MAX_WAITING,
+            admission::ANSWER_AGAIN_MS,
+            admission::MAX_REQUEST_NAME_BYTES
+        ));
         // Remote-control input: every event's binary encoding, the packet header, the keys.
         wire.push(hex::encode(encode_events(&crate::input::tests::samples()).unwrap()));
         let packet = seal_input(&[7; 32], "a", "b", InputLane::Events, 9, &[InputEvent::Alive]).unwrap();
@@ -388,6 +412,16 @@ mod tests {
         for mime in ["image/png", "image/jpg", "image/svg+xml", "video/quicktime", "audio/x-m4a", "audio/webm;codecs=opus"] {
             wire.push(format!("{mime}={:?}", media::preview_type(mime)));
         }
+        // File mirrors: what a list may hold, and the hash cards carry.
+        let mut hasher = crate::mirror::ContentHasher::default();
+        hasher.update(b"abc");
+        wire.push(format!(
+            "{} {} {} {}",
+            crate::mirror::MAX_MIRRORED,
+            crate::mirror::MAX_FILE_ID_CHARS,
+            crate::mirror::HASH_HEX_CHARS,
+            hasher.finish()
+        ));
         // Shared folders: what a listing may hold and name.
         wire.push(format!(
             "{} {} {} {} {} {:?} {}",

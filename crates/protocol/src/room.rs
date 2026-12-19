@@ -374,6 +374,9 @@ pub struct RoomParams {
     pub hide_ip: bool,
     /// Salt of a password room (`pw`): the room key also needs the password.
     pub password_salt: Option<Vec<u8>>,
+    /// A waiting room (`ask=1`, `protocol::admission`): the link opens only the door, and an
+    /// admin lets each person in. Needs the room's admin pubkey, so never set without one.
+    pub ask_to_join: bool,
 }
 
 impl RoomParams {
@@ -406,6 +409,7 @@ impl RoomParams {
                 .get("pw")
                 .and_then(|salt| base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(salt).ok())
                 .filter(|salt| salt.len() == crate::password::PASSWORD_SALT_LENGTH),
+            ask_to_join: params.get("ask") == Some("1") && params.get("adm").is_some(),
         }
     }
 }
@@ -734,6 +738,10 @@ mod tests {
         let password_room = RoomParams::from_fragment(&FragmentParams::parse("#room=r&pw=AAECAwQFBgcICQoLDA0ODw"));
         assert_eq!(password_room.password_salt, Some((0u8..16).collect::<Vec<_>>()));
         assert_eq!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&pw=short")).password_salt, None);
+        assert!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&adm=a&ask=1")).ask_to_join);
+        // Nobody could let anyone in without an admin key: such a link is a plain room.
+        assert!(!RoomParams::from_fragment(&FragmentParams::parse("#room=r&ask=1")).ask_to_join);
+        assert!(!RoomParams::from_fragment(&FragmentParams::parse("#room=r&adm=a&ask=0")).ask_to_join);
         assert!(is_stun_url("stun:[2001:db8::1]:3478"));
         assert!(!is_stun_url("turn:a.example"));
         assert!(!is_stun_url("stun:a.example?x=1&key=y"));

@@ -17,6 +17,9 @@
     <link data-trunk rel="copy-file" href="manifest.webmanifest">
     <link data-trunk rel="copy-dir" href="icons">
     <link data-trunk rel="rust" href="Cargo.toml" data-bin="client">
+    <!-- Local captions: the speech model's worker, and the model itself where the host put one in models/. -->
+    <link data-trunk rel="rust" href="../captions/Cargo.toml" data-bin="captions-worker" data-type="worker" data-loader-shim>
+    <link data-trunk rel="copy-dir" href="models">
 </head>
 <body>
     <audio id="remote-audio" autoplay playsinline style="display: none;"></audio>

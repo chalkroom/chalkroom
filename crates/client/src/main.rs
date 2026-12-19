@@ -1,4 +1,6 @@
 mod agent;
+mod captions;
+mod door;
 mod folder;
 mod held_media;
 mod i18n;
@@ -7,6 +9,7 @@ mod layout;
 mod media;
 mod media_card;
 mod mesh;
+mod mesh_map;
 mod names;
 mod nostr_pool;
 mod pwa;
@@ -48,6 +51,7 @@ use state::{
     ChatMessageUi, ConnectionStatus, DmDelivery, DmUi, DownloadSummary, FileOfferInfo, FileTransferStatus, LinkUi,
     LoungeMemberUi, MemberUi, MyVoiceUi, Notice, RekeyTarget, RoomCaps, ControlUi, ControlPromptUi, SessionCarry,
 };
+use protocol::admission::{admission_secret, admitted_room_key};
 use protocol::chat_log::ChatLog;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -73,6 +77,10 @@ enum Screen {
     Removed,
     /// An admin wiped the room for everyone: this tab's copy is erased and it left.
     Wiped,
+    /// A waiting room: this tab asked to be let in and waits for an admin's answer.
+    Waiting,
+    /// An admin declined to let this tab in.
+    Declined,
 }
 
 #[component]
@@ -133,6 +141,8 @@ fn App() -> impl IntoView {
     let (show_qr, set_show_qr) = signal(false);
     let (show_relays, set_show_relays) = signal(false);
     let (show_members, set_show_members) = signal(false);
+    let (show_mesh, set_show_mesh) = signal(false);
+    let (mesh, set_mesh) = signal(state::MeshUi::default());
     let (copied, set_copied) = signal(false);
     let (room_id_sig, set_room_id_sig) = signal(String::new());
     let (toast, set_toast) = signal(Option::<&'static str>::None);
@@ -156,6 +166,9 @@ fn App() -> impl IntoView {
     let (control, set_control) = signal(ControlUi::default());
     let (services, set_services) = signal(state::ServicesUi::default());
     let (show_services, set_show_services) = signal(false);
+    // As an admin of a waiting room: people asking to be let in.
+    let (join_requests, set_join_requests) = signal(Vec::<state::JoinRequestUi>::new());
+    let (ask_input, set_ask_input) = signal(false);
     let (agent_status, set_agent_status) = signal(AgentStatus::Off);
     let (agent_monitors, set_agent_monitors) = signal(None::<(Vec<MonitorInfo>, Option<u32>)>);
     let (agent_warning, set_agent_warning) = signal(None::<String>);
@@ -219,6 +232,9 @@ fn App() -> impl IntoView {
     let staged_folders = RwSignal::new_local(Vec::<folder::StagedFolder>::new());
     let folder_view = RwSignal::new(None::<state::FolderView>);
     let folder_status = RwSignal::new(HashMap::<String, FileTransferStatus>::new());
+    // Who holds a verified copy of each file card (cards read it through the context).
+    let file_holders = RwSignal::new(HashMap::<String, Vec<String>>::new());
+    provide_context(state::FileHolders(file_holders));
     // Media loaded for viewing in the chat (RAM only, kept across rekeys), files this browser
     // couldn't decode, and the fullscreen viewer.
     let held_media = RwSignal::new(HeldMedia::default());
@@ -228,6 +244,25 @@ fn App() -> impl IntoView {
     media_card::install_playback_rules();
     // Voice messages: app level, so a recording under review survives a rekey.
     let recorder = Recorder::new();
+    // Local captions: the speech model and what it wrote, in this tab only.
+    let captions = captions::Captions::new();
+    provide_context(captions);
+    // A voice message that is gone (deleted, withdrawn) takes its transcript with it.
+    Effect::new(move |_| {
+        if captions.transcripts.with(|all| all.is_empty()) {
+            return;
+        }
+        let kept: std::collections::HashSet<String> = messages.with(|list| {
+            list.iter()
+                .filter_map(|m| m.file.as_ref())
+                .filter(|f| f.status != FileTransferStatus::Withdrawn)
+                .map(|f| f.file_id.clone())
+                .collect()
+        });
+        if captions.transcripts.with_untracked(|all| all.keys().any(|id| !kept.contains(id))) {
+            captions.transcripts.update(|all| all.retain(|id, _| kept.contains(id)));
+        }
+    });
     // Files dragged over the window (a counter: enter and leave fire for every element).
     let drag_depth = StoredValue::new(0_i32);
     let (dragging, set_dragging) = signal(false);
@@ -249,14 +284,28 @@ fn App() -> impl IntoView {
     // A password room's stretched password, RAM only: it also opens the room after a rekey.
     let stretched_password = StoredValue::new(None::<[u8; KEY_LENGTH]>);
 
+    // A waiting room's admission secret (derived from our admin link, or handed over by the
+    // admin who let us in), RAM only: like the password, it also opens the room after a
+    // rekey. And the identity we asked with at the door, which the admin's answer is for.
+    let admission = StoredValue::new(None::<[u8; KEY_LENGTH]>);
+    let door_identity = StoredValue::new_local(None::<Rc<protocol::NostrBurnerKey>>);
+    let waiting = StoredValue::new_local(None::<door::Waiting>);
+
     let start_session = move |room_id: String, link_key: [u8; KEY_LENGTH], carry: Option<SessionCarry>| -> Option<RoomSession> {
         if carry.is_none() {
             chat_log.with_value(|log| log.borrow_mut().clear());
         }
+        let room_params = RoomParams::from_fragment(&current_fragment());
         // In a password room the link's key alone opens nothing.
-        let key = match (RoomParams::from_fragment(&current_fragment()).password_salt, stretched_password.get_value()) {
+        let key = match (&room_params.password_salt, stretched_password.get_value()) {
             (Some(_), Some(stretched)) => password_room_key(&link_key, &stretched),
             _ => link_key,
+        };
+        // In a waiting room that key only opens the door.
+        let (key, door) = match (room_params.ask_to_join, admission.get_value()) {
+            (true, Some(secret)) => (admitted_room_key(&key, &secret), Some((key, door_identity.get_value()))),
+            (true, None) => return None,
+            (false, _) => (key, None),
         };
         let signals = SessionSignals {
             status: set_status,
@@ -289,9 +338,12 @@ fn App() -> impl IntoView {
             held_media,
             folder_view,
             folder_status,
+            join_requests: set_join_requests,
+            file_holders,
+            mesh: set_mesh,
         };
         set_room_id_sig.set(room_id.clone());
-        match RoomSession::start(room_id, key, my_name.get_value(), signals, carry, host_ice.get_value(), hide_my_ip.get_untracked()) {
+        match RoomSession::start(room_id, key, my_name.get_value(), signals, carry, host_ice.get_value(), hide_my_ip.get_untracked(), door) {
             Ok(session) => {
                 session_ref.set_value(Some(session.clone()));
                 session.set_allow_control(allow_control.get_untracked());
@@ -340,8 +392,58 @@ fn App() -> impl IntoView {
             // Optional host TURN servers (Cloudflare Worker); quick 404 on static hosts. The join
             // screen may have asked already: one request per page.
             host_ice.set_value(ice::host_ice_servers().await);
-            start_session(room_id, key, None);
             set_entering.set(false);
+            let params = RoomParams::from_fragment(&current_fragment());
+            if !params.ask_to_join {
+                start_session(room_id, key, None);
+                return;
+            }
+            // A waiting room. Our own admin link derives what opens it; anyone else asks at
+            // the door and waits for an admin.
+            let own_admin = params
+                .admin_secret
+                .as_deref()
+                .and_then(|secret| protocol::NostrBurnerKey::from_secret_hex(secret).ok())
+                .filter(|admin| params.admin_pubkey.as_deref() == Some(admin.pubkey()));
+            if let Some(admin) = own_admin {
+                admission.set_value(Some(admission_secret(&admin)));
+                start_session(room_id, key, None);
+                return;
+            }
+            let Ok(identity) = protocol::NostrBurnerKey::generate().map(Rc::new) else {
+                return;
+            };
+            door_identity.set_value(Some(identity.clone()));
+            let door_key = match stretched_password.get_value() {
+                Some(stretched) if params.password_salt.is_some() => password_room_key(&key, &stretched),
+                _ => key,
+            };
+            let room = door::DoorRoom {
+                room_id: room_id.clone(),
+                door_key,
+                password_room: params.password_salt.is_some(),
+                adm: params.admin_pubkey.unwrap_or_default(),
+                relays: state::get_default_relays(),
+            };
+            let asked = door::wait(room, identity, my_name.get_value(), move |event| match event {
+                door::DoorEvent::Admitted(secret) => {
+                    admission.set_value(Some(secret));
+                    waiting.set_value(None);
+                    start_session(room_id.clone(), key, None);
+                }
+                door::DoorEvent::Declined => {
+                    waiting.set_value(None);
+                    set_screen.set(Screen::Declined);
+                }
+                door::DoorEvent::NewerVersion => set_update_required.set(true),
+            });
+            match asked {
+                Ok(asked) => {
+                    waiting.set_value(Some(asked));
+                    set_screen.set(Screen::Waiting);
+                }
+                Err(err) => set_status.set(ConnectionStatus::Error(err)),
+            }
         });
     };
 
@@ -362,6 +464,7 @@ fn App() -> impl IntoView {
         viewer.set(None);
         held_media.update(|held| held.clear());
         failed_media.update(|failed| failed.clear());
+        captions.clear_room();
         recorder.reset();
         staging::clear(staged);
         staged_folders.update(|s| s.clear());
@@ -396,6 +499,7 @@ fn App() -> impl IntoView {
             video: parse_cap(Some(&video_cap_input.get_untracked()), DEFAULT_VIDEO_CAP),
             hide_ip: hide_ip_input.get_untracked(),
             password: password_wanted.get_untracked() && !password_input.get_untracked().trim().is_empty(),
+            ask: ask_input.get_untracked(),
             relays: match (relay_mode.get_untracked(), custom_relays.get_untracked()) {
                 (RelayMode::Public, _) => None,
                 (mode, Some(urls)) => Some(format_relay_list(&urls, mode == RelayMode::CustomWithPublic)),
@@ -414,6 +518,8 @@ fn App() -> impl IntoView {
         }
     });
 
+    // Send was pressed while staged files were still being prepared.
+    let send_pending = RwSignal::new(false);
     let send_message = move || {
         let text = input_text.get_untracked().trim().to_string();
         if let Some(target) = editing.get_untracked() {
@@ -431,10 +537,13 @@ fn App() -> impl IntoView {
         if text.is_empty() && files.is_empty() && folders.is_empty() {
             return;
         }
-        // Their previews are still being made (a moment, at most a few seconds).
+        // Their previews and hashes are still being made (a moment, at most a few seconds):
+        // sent as soon as they are.
         if files.iter().any(|f| f.preparing) {
+            send_pending.set(true);
             return;
         }
+        send_pending.set(false);
         chat_at_bottom.set_value(true);
         if let Some(el) = chat_container_ref.get_untracked() {
             el.set_scroll_top(el.scroll_height());
@@ -453,7 +562,7 @@ fn App() -> impl IntoView {
             // One card per file, in order; the caption goes on the first.
             let mut caption = (!text.is_empty()).then_some(text.clone());
             for item in files {
-                match session.share_file(item.file.clone(), caption.clone(), item.media.clone()) {
+                match session.share_file(item.file.clone(), caption.clone(), item.media.clone(), item.hash.clone()) {
                     Ok(file_id) => {
                         caption = None;
                         set_input_text.set(String::new());
@@ -487,6 +596,12 @@ fn App() -> impl IntoView {
             }
         });
     };
+    Effect::new(move |_| {
+        if send_pending.get() && staged.with(|s| !s.iter().any(|f| f.preparing)) {
+            send_pending.set(false);
+            send_message();
+        }
+    });
     // A voice message under review: offered like any file, pulled from this device.
     let send_take = move || {
         let Some(take) = recorder.take() else {
@@ -500,7 +615,7 @@ fn App() -> impl IntoView {
         let mut sent = false;
         session_ref.with_value(|session| {
             if let Some(session) = session {
-                match session.share_file(file.clone(), None, Some(take.media())) {
+                match session.share_file(file.clone(), None, Some(take.media()), Some(take.hash.clone())) {
                     Ok(file_id) => {
                         held_media.update(|held| held.insert_own(&file_id, &file, Some(take.url.clone())));
                         sent = true;
@@ -1317,6 +1432,15 @@ fn App() -> impl IntoView {
     let hides_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_ip()));
     let hides_my_ip = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.hides_my_ip()));
     let has_password = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.has_password()));
+    let asks_to_join = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.asks_to_join()));
+    // Someone new at the door: the same chime as a mention.
+    Effect::new(move |previous: Option<usize>| {
+        let count = join_requests.with(|r| r.len());
+        if count > previous.unwrap_or(0) {
+            media::play_chime();
+        }
+        count
+    });
 
     let is_connected = move || status.get() == ConnectionStatus::Connected;
     // Messages and files can be posted from the moment we're in the room, even alone: they
@@ -1485,6 +1609,36 @@ fn App() -> impl IntoView {
                             />
                             <p class="lobby-hint">{move || t(lang.get(), "password_hint")}</p>
                         })}
+                        // Two kinds of room, chosen here once: without a lobby (the default)
+                        // or with one. It travels in the link and can't be changed later.
+                        <fieldset class="lobby-choice">
+                            <legend>{move || t(lang.get(), "lobby_choice_label")}</legend>
+                            <label class="lobby-check" for="lobby-off">
+                                <input
+                                    type="radio"
+                                    name="lobby-choice"
+                                    id="lobby-off"
+                                    autocomplete="off"
+                                    prop:checked=move || !ask_input.get()
+                                    on:change=move |_| set_ask_input.set(false)
+                                />
+                                <span>{move || t(lang.get(), "lobby_off_label")}</span>
+                            </label>
+                            <label class="lobby-check" for="lobby-on">
+                                <input
+                                    type="radio"
+                                    name="lobby-choice"
+                                    id="lobby-on"
+                                    autocomplete="off"
+                                    prop:checked=move || ask_input.get()
+                                    on:change=move |_| set_ask_input.set(true)
+                                />
+                                <span>{move || t(lang.get(), "lobby_on_label")}</span>
+                            </label>
+                        </fieldset>
+                        {move || ask_input.get().then(|| view! {
+                            <p class="lobby-hint">{move || t(lang.get(), "ask_hint")}</p>
+                        })}
                         {move || cap_is_large().then(|| view! {
                             <p class="lobby-warning">{move || t(lang.get(), "cap_warning")}</p>
                         })}
@@ -1536,6 +1690,8 @@ fn App() -> impl IntoView {
         let room = read_credentials().map(|(room, _)| room).unwrap_or_default();
         let room_params = RoomParams::from_fragment(&current_fragment());
         let password_room = room_params.password_salt.is_some();
+        // A waiting room opened without its admin link: entering means asking an admin.
+        let must_ask = room_params.ask_to_join && room_params.admin_secret.is_none();
         // Hiding only my own address needs a TURN server, from the link or the host.
         let link_turn = !room_params.turn_urls.is_empty();
         let room_hides_ip = room_params.hide_ip;
@@ -1577,8 +1733,11 @@ fn App() -> impl IntoView {
                             <p class="lobby-hint">{move || t(lang.get(), "hide_my_ip_hint")}</p>
                         })}
                     })}
+                    {must_ask.then(|| view! {
+                        <p class="lobby-hint ask-room-hint">{move || t(lang.get(), "join_ask_hint")}</p>
+                    })}
                     <button id="enter-room-btn" type="submit" class="btn btn-primary lobby-submit" disabled=move || entering.get()>
-                        {move || enter_label("btn_enter_room")}
+                        {move || enter_label(if must_ask { "btn_ask_to_join" } else { "btn_enter_room" })}
                     </button>
                 </form>
             </div>
@@ -1637,6 +1796,53 @@ fn App() -> impl IntoView {
                     <p class="lobby-desc">{move || t(lang.get(), "wiped_desc")}</p>
                     <button
                         id="wiped-back-btn"
+                        class="btn btn-primary lobby-submit"
+                        on:click=move |_| {
+                            if let Some(win) = window() {
+                                let _ = win.location().set_href(&state::page_base_url());
+                            }
+                        }
+                    >
+                        {move || t(lang.get(), "btn_back_to_start")}
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
+    // Asked to be let into a waiting room: until an admin answers (or the tab is closed).
+    let waiting_view = move || {
+        view! {
+            <div class="lobby">
+                <div class="lobby-card room-waiting">
+                    <h2>{move || t(lang.get(), "waiting_title")}</h2>
+                    <p class="lobby-desc">{move || t_replace_1(lang.get(), "waiting_desc", "{name}", &my_name.get_value())}</p>
+                    <div class="waiting-spinner" aria-hidden="true"></div>
+                    <button
+                        id="waiting-cancel-btn"
+                        class="btn btn-secondary lobby-submit"
+                        on:click=move |_| {
+                            waiting.with_value(|w| if let Some(w) = w { w.close() });
+                            if let Some(win) = window() {
+                                let _ = win.location().set_href(&state::page_base_url());
+                            }
+                        }
+                    >
+                        {move || t(lang.get(), "btn_cancel")}
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
+    let declined_view = move || {
+        view! {
+            <div class="lobby">
+                <div class="lobby-card room-declined">
+                    <h2>{move || t(lang.get(), "declined_title")}</h2>
+                    <p class="lobby-desc">{move || t(lang.get(), "declined_desc")}</p>
+                    <button
+                        id="declined-back-btn"
                         class="btn btn-primary lobby-submit"
                         on:click=move |_| {
                             if let Some(win) = window() {
@@ -1797,6 +2003,14 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="bar-actions">
                     <button
+                        id="mesh-map-btn"
+                        class="btn btn-secondary mesh-map-btn"
+                        on:click=move |_| set_show_mesh.set(true)
+                        title=move || t(lang.get(), "mesh_title")
+                    >
+                        "🕸️"
+                    </button>
+                    <button
                         class="btn btn-secondary members-toggle"
                         on:click=move |_| set_show_members.update(|open| *open = !*open)
                         title=move || t(lang.get(), "members_toggle_title")
@@ -1806,6 +2020,11 @@ fn App() -> impl IntoView {
                     {move || has_password().then(|| view! {
                         <span class="history-badge password-badge" title=move || t(lang.get(), "password_badge_title")>
                             {move || t(lang.get(), "password_badge")}
+                        </span>
+                    })}
+                    {move || asks_to_join().then(|| view! {
+                        <span class="history-badge ask-badge" title=move || t(lang.get(), "ask_badge_title")>
+                            {move || t(lang.get(), "ask_badge")}
                         </span>
                     })}
                     {move || hides_ip().then(|| view! {
@@ -1907,6 +2126,14 @@ fn App() -> impl IntoView {
                                 title=move || t(lang.get(), "title_mute_speaker")
                             >
                                 {if mine.speaker_muted { "🔈" } else { "🔊" }}
+                            </button>
+                            <button
+                                id="captions-btn"
+                                class=move || if captions.live.get() { "btn btn-mute active" } else { "btn btn-mute" }
+                                on:click=move |_| captions.toggle_live()
+                                title=move || t(lang.get(), "captions_title")
+                            >
+                                "💬"
                             </button>
                             <div class="split-btn">
                                 <button
@@ -2130,6 +2357,7 @@ fn App() -> impl IntoView {
                 </aside>
             </div>
 
+            {captions::bar(captions, members)}
             <div class="typing-indicator">
                 {move || {
                     let names = typing.get();
@@ -2385,6 +2613,8 @@ fn App() -> impl IntoView {
                 Screen::Full => full_view().into_any(),
                 Screen::Removed => removed_view().into_any(),
                 Screen::Wiped => wiped_view().into_any(),
+                Screen::Waiting => waiting_view().into_any(),
+                Screen::Declined => declined_view().into_any(),
             }}
 
             // QR code of the invite link (never the admin link) for phone pairing
@@ -2405,6 +2635,13 @@ fn App() -> impl IntoView {
             })}
 
             // Nostr relays modal
+            // The mesh map: who is linked with whom (in a room only).
+            {move || (show_mesh.get() && screen.get() == Screen::Room).then(|| {
+                mesh_map::modal(lang, members, mesh, lounge, move || set_show_mesh.set(false))
+            })}
+
+            {move || captions.dialog.get().then(|| captions::dialog(captions, lang))}
+
             {move || show_relays.get().then(|| {
                 let relays_list = state::get_default_relays();
                 view! {
@@ -2827,6 +3064,13 @@ fn App() -> impl IntoView {
                         })
                     />
                     <For
+                        each=move || join_requests.get()
+                        key=|r| r.clone()
+                        children=move |r| join_prompt(lang, r, move |pubkey: String, admit: bool| {
+                            with_session(&|s| if admit { s.admit(&pubkey) } else { s.decline_join(&pubkey) });
+                        })
+                    />
+                    <For
                         each=move || services.get().prompts
                         key=|p| p.clone()
                         children=move |p| services::prompt(lang, p, names, service_action)
@@ -2992,7 +3236,29 @@ pub(crate) fn file_actions(
         let author = author.clone();
         move || display_name(&author)
     };
-    let reachable = move || members.with(|m| m.iter().any(|x| x.pubkey == author && x.link == LinkUi::Direct));
+    // From its author, or from a member who announced a copy of it.
+    let holders = use_context::<state::FileHolders>();
+    let reachable = {
+        let (author, id) = (author.clone(), file.file_id.clone());
+        move || {
+            members.with(|m| match holders {
+                Some(holders) => holders.0.with(|h| state::file_reachable(m, h.get(&id), &author)),
+                None => state::file_reachable(m, None, &author),
+            })
+        }
+    };
+    let copies = {
+        let (author, id) = (author.clone(), file.file_id.clone());
+        move || holders.map_or(0, |holders| members.with(|m| holders.0.with(|h| state::file_copies(m, h.get(&id), &author))))
+    };
+    let copies_note = move || {
+        let n = copies();
+        (n > 0).then(|| view! {
+            <span class="file-copies" title=move || t(lang.get(), "file_copies_title")>
+                {move || t_replace_1(lang.get(), "file_copies", "{n}", &n.to_string())}
+            </span>
+        })
+    };
     match file.status.clone() {
         FileTransferStatus::Sharing { .. } => {
             // Progress updates arrive several times a second: only these parts follow them,
@@ -3069,7 +3335,7 @@ pub(crate) fn file_actions(
             view! {
                 <div class="file-status-row">
                     {move || if reachable() {
-                        view! { {download.clone()} }.into_any()
+                        view! { {download.clone()} {copies_note.clone()} }.into_any()
                     } else if author_away() {
                         let author_name = author_name.clone();
                         view! {
@@ -3761,6 +4027,27 @@ fn control_prompt(
                 </button>
                 <button class="btn btn-secondary btn-sm control-deny-btn" on:click=move |_| on_answer(deny_pk.clone(), false)>
                     {move || t(lang.get(), "btn_deny")}
+                </button>
+            </div>
+        </div>
+    }
+}
+
+/// Someone asks to be let into the waiting room: the admin's Let in / Decline prompt.
+fn join_prompt(lang: ReadSignal<Language>, request: state::JoinRequestUi, on_answer: impl Fn(String, bool) + Clone + 'static) -> impl IntoView {
+    let who = format!("{} · {}", request.name, request.tag);
+    let (admit_pk, decline_pk) = (request.pubkey.clone(), request.pubkey.clone());
+    let (on_admit, on_decline) = (on_answer.clone(), on_answer);
+    view! {
+        <div class="control-prompt join-prompt" role="alertdialog" data-pubkey=request.pubkey.clone()>
+            <p class="control-prompt-text">{move || t_replace_1(lang.get(), "join_prompt", "{name}", &who)}</p>
+            <p class="control-prompt-note">{move || t(lang.get(), "join_prompt_note")}</p>
+            <div class="control-prompt-actions">
+                <button class="btn btn-call btn-sm join-admit-btn" on:click=move |_| on_admit(admit_pk.clone(), true)>
+                    {move || t(lang.get(), "btn_let_in")}
+                </button>
+                <button class="btn btn-secondary btn-sm join-decline-btn" on:click=move |_| on_decline(decline_pk.clone(), false)>
+                    {move || t(lang.get(), "btn_decline")}
                 </button>
             </div>
         </div>

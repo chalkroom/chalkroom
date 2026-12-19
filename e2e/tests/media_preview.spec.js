@@ -274,7 +274,7 @@ test('past the memory budget the least recently viewed goes back to its thumbnai
   for (const m of [ana, bo]) await m.context.close();
 });
 
-test('a late joiner sees the thumbnail after the sender left', async ({ browser }) => {
+test('a late joiner gets the picture from a member who viewed it, after the sender left', async ({ browser }) => {
   const [ana, bo] = await twoMembers(browser);
   await shareMedia(ana.page, [{ name: 'souvenir.png', mimeType: 'image/png', buffer: await picture(ana.page) }]);
   await expect(bo.page.locator('.media-card .media-image')).toBeVisible({ timeout: 15000 });
@@ -288,9 +288,9 @@ test('a late joiner sees the thumbnail after the sender left', async ({ browser 
   await joinRoom(cy.page, invite, 'Cy');
   await expectDirectMesh(cy.page, ['Bo', 'Cy'], 'Cy');
   const late = cy.page.locator('.media-card', { hasText: 'souvenir.png' });
-  await expect(late.locator('.media-thumb')).toBeVisible({ timeout: 20000 });
-  await expect(late).toContainText('Sender left the room');
-  await expect(late.locator('.media-load-btn')).toHaveCount(0);
+  // Bo viewed it, so Bo holds a verified copy and serves it: the card loads by itself.
+  await expect(late.locator('.media-image')).toBeVisible({ timeout: 20000 });
+  await expect(late).not.toContainText('Sender left the room');
   // Bo still has it, and can still save it.
   await expect(bo.page.locator('.media-card .media-image')).toBeVisible();
   await expect(bo.page.locator('.media-card .media-download-btn')).toBeVisible();

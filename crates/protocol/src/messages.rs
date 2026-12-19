@@ -80,6 +80,11 @@ pub enum SignalPayload {
         to: String,
         envelope: Box<RoomEnvelope>,
     },
+    /// At the door of a waiting room (`protocol::admission`), on the link's own topic: the
+    /// author asks the room's admins to be let in, under this name.
+    JoinRequest { name: String },
+    /// An admin's answer to `to`'s request: let in (with the admission secret) or declined.
+    JoinAnswer { to: String, decision: crate::admission::JoinDecision },
 }
 
 impl SignalPayload {
@@ -89,8 +94,9 @@ impl SignalPayload {
             SignalPayload::Offer { to, .. }
             | SignalPayload::Answer { to, .. }
             | SignalPayload::IceBatch { to, .. }
-            | SignalPayload::RekeyForward { to, .. } => Some(to),
-            SignalPayload::Presence | SignalPayload::PeerLeft => None,
+            | SignalPayload::RekeyForward { to, .. }
+            | SignalPayload::JoinAnswer { to, .. } => Some(to),
+            SignalPayload::Presence | SignalPayload::PeerLeft | SignalPayload::JoinRequest { .. } => None,
         }
     }
 }
@@ -105,6 +111,8 @@ pub enum RelaySignal {
     Presence,
     PeerLeft,
     Sealed { to: String, sealed: EncryptedPayload },
+    /// A waiting room's door only: readable with the door key, like `Presence`.
+    JoinRequest { name: String },
 }
 
 impl RelaySignal {
@@ -113,10 +121,12 @@ impl RelaySignal {
         Ok(match signal {
             SignalPayload::Presence => Self::Presence,
             SignalPayload::PeerLeft => Self::PeerLeft,
+            SignalPayload::JoinRequest { name } => Self::JoinRequest { name: name.clone() },
             SignalPayload::Offer { to, .. }
             | SignalPayload::Answer { to, .. }
             | SignalPayload::IceBatch { to, .. }
-            | SignalPayload::RekeyForward { to, .. } => Self::Sealed {
+            | SignalPayload::RekeyForward { to, .. }
+            | SignalPayload::JoinAnswer { to, .. } => Self::Sealed {
                 to: to.clone(),
                 sealed: seal_json(sender, to, signal)?,
             },
@@ -126,7 +136,7 @@ impl RelaySignal {
     pub fn recipient(&self) -> Option<&str> {
         match self {
             Self::Sealed { to, .. } => Some(to),
-            Self::Presence | Self::PeerLeft => None,
+            Self::Presence | Self::PeerLeft | Self::JoinRequest { .. } => None,
         }
     }
 
@@ -136,6 +146,7 @@ impl RelaySignal {
         match self {
             Self::Presence => Some(SignalPayload::Presence),
             Self::PeerLeft => Some(SignalPayload::PeerLeft),
+            Self::JoinRequest { name } => Some(SignalPayload::JoinRequest { name: name.clone() }),
             Self::Sealed { to, sealed } => {
                 if to != recipient.pubkey() {
                     return None;
@@ -228,7 +239,8 @@ pub enum RoomBody {
     /// video, audio file or voice message looks like before anyone pulls it
     /// (`protocol::media`, checked by `RoomBody::is_well_formed`). `folder`: the card is a
     /// whole folder (`protocol::folder`): `name` is the folder's, `size` its total, and
-    /// members browse it with `FolderList` instead of pulling `file_id`.
+    /// members browse it with `FolderList` instead of pulling `file_id`. `hash`: the file's
+    /// SHA-256 (`protocol::mirror`), with which members who downloaded it may serve it too.
     FileOffer {
         file_id: String,
         name: String,
@@ -237,7 +249,11 @@ pub enum RoomBody {
         caption: Option<String>,
         media: Option<MediaInfo>,
         folder: Option<FolderInfo>,
+        hash: Option<String>,
     },
+    /// The file cards the author holds a verified copy of and serves to whoever asks
+    /// (`protocol::mirror`): its whole list each time, `seq` increases with each update.
+    Mirrors { seq: u64, files: Vec<String> },
     /// Ask the author (`to`) of folder card `folder_id` what directory `path` holds (`""`:
     /// the folder itself), from entry `from` of its listing on.
     FolderList { to: String, folder_id: String, path: String, from: u32 },
@@ -387,8 +403,10 @@ impl RoomBody {
     /// log refuses what fails it), so no member keeps what another drops.
     pub fn is_well_formed(&self) -> bool {
         match self {
+            RoomBody::FileOffer { hash: Some(hash), folder, .. } if folder.is_some() || !crate::mirror::valid_hash(hash) => false,
             RoomBody::FileOffer { folder: Some(_), media, name, .. } => media.is_none() && folder::valid_name(name),
             RoomBody::FileOffer { media: Some(media), mime_type, .. } => media.is_valid(mime_type),
+            RoomBody::Mirrors { files, .. } => crate::mirror::valid_mirrors(files),
             RoomBody::ServiceStatus { services, .. } => tunnel::valid_services(services),
             RoomBody::FolderList { path, .. } => folder::path_segments(path).is_some(),
             RoomBody::FolderPage { path, entries, .. } => {
@@ -644,6 +662,7 @@ mod tests {
             caption: Some("c".into()),
             media: None,
             folder: None,
+            hash: None,
         };
         let env = RoomEnvelope::sign(&key, "adm", 1, offer).unwrap();
         let mut json: serde_json::Value = serde_json::to_value(&env).unwrap();
@@ -771,6 +790,30 @@ mod tests {
         assert!(!verify_message(admin.pubkey(), &admin_proof_message("room2", "sessA"), &proof));
     }
     #[test]
+    fn test_file_hashes_and_mirror_lists_are_checked() {
+        let card = |hash: Option<&str>, folder: Option<FolderInfo>| RoomBody::FileOffer {
+            file_id: "f".into(),
+            name: "a".into(),
+            size: 9,
+            mime_type: String::new(),
+            caption: None,
+            media: None,
+            folder,
+            hash: hash.map(str::to_string),
+        };
+        let hash = "0f".repeat(32);
+        assert!(card(Some(&hash), None).is_well_formed());
+        assert!(card(None, None).is_well_formed());
+        assert!(!card(Some("0f"), None).is_well_formed());
+        assert!(!card(Some(&hash.to_uppercase()), None).is_well_formed());
+        // A folder is browsed, never pulled as one file: it has no hash.
+        assert!(!card(Some(&hash), Some(FolderInfo { files: 1 })).is_well_formed());
+        assert!(RoomBody::Mirrors { seq: 1, files: vec!["f".into()] }.is_well_formed());
+        assert!(!RoomBody::Mirrors { seq: 1, files: vec!["f".into(), "f".into()] }.is_well_formed());
+        assert_eq!(RoomBody::Mirrors { seq: 1, files: Vec::new() }.recipient(), None);
+    }
+
+    #[test]
     fn test_folder_cards_and_listings_are_checked() {
         let card = |name: &str, media: Option<MediaInfo>| RoomBody::FileOffer {
             file_id: "f".into(),
@@ -780,6 +823,7 @@ mod tests {
             caption: None,
             media,
             folder: Some(FolderInfo { files: 3 }),
+            hash: None,
         };
         assert!(card("Photos", None).is_well_formed());
         assert!(!card("a/b", None).is_well_formed());

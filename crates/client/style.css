@@ -2989,3 +2989,114 @@ button.folder-entry-open {
     display: none;
   }
 }
+
+/* Waiting room: asking to be let in. */
+.waiting-spinner {
+  width: 36px;
+  height: 36px;
+  margin: 8px auto 20px;
+  border: 3px solid rgba(255, 255, 255, 0.15);
+  border-top-color: #7c9cff;
+  border-radius: 50%;
+  animation: waiting-spin 1s linear infinite;
+}
+@keyframes waiting-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* File mirrors: how many members hold a copy. */
+.file-copies {
+  font-size: 0.78rem;
+  opacity: 0.7;
+  margin-inline-start: 8px;
+  white-space: nowrap;
+}
+
+/* Mesh map: who is linked with whom. */
+.mesh-modal { max-width: 520px; width: 100%; }
+.mesh-box {
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin: 10px 0;
+}
+.mesh-svg { display: block; width: 100%; height: auto; max-height: 56vh; }
+.mesh-edge { stroke: #64748b; stroke-width: 1.2; opacity: 0.55; transition: opacity 0.15s, stroke 0.15s; }
+.mesh-edge-mine { stroke: #00ffcc; opacity: 0.8; }
+.mesh-edge-lit { stroke: #facc15; stroke-width: 2.2; opacity: 1; }
+.mesh-edge-dim { opacity: 0.12; }
+.mesh-member { cursor: pointer; }
+.mesh-node { stroke: #0b1220; stroke-width: 2; }
+.mesh-me { fill: #00ffcc; background: #00ffcc; }
+.mesh-direct { fill: #38bdf8; background: #38bdf8; }
+.mesh-via { fill: #f59e0b; background: #f59e0b; }
+.mesh-connecting { fill: #64748b; background: #64748b; }
+.mesh-away { fill: #334155; background: #334155; }
+circle.mesh-connecting { stroke-dasharray: 3 3; stroke: #94a3b8; }
+circle.mesh-away { opacity: 0.6; }
+.mesh-member-lit .mesh-node { stroke: #facc15; }
+.mesh-introducer-ring { fill: none; stroke: #facc15; stroke-width: 1.2; stroke-dasharray: 2 3; opacity: 0.8; }
+.mesh-label { fill: var(--text-primary); font-size: 12px; pointer-events: none; }
+.mesh-summary { font-size: 0.85rem; margin: 4px 0; }
+.mesh-detail { font-size: 0.82rem; color: var(--text-muted); min-height: 1.3em; margin: 4px 0 10px; }
+.mesh-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.76rem; color: var(--text-muted); }
+.mesh-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+.mesh-legend-dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+/* Local captions: the lines over the room, the dialog, voice message transcripts. */
+.captions-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 14px;
+  min-height: 1.6em;
+  background: rgba(0, 0, 0, 0.55);
+  border-top: 1px solid var(--border);
+}
+.caption-line { font-size: 0.95rem; line-height: 1.35; color: var(--text-primary); }
+.caption-name { color: #00ffcc; font-weight: 600; margin-inline-end: 8px; }
+.caption-name:empty { display: none; }
+.captions-modal { max-width: 480px; width: 100%; }
+.captions-status { font-size: 0.88rem; margin: 8px 0; }
+.captions-status[data-state="ready"] { color: #34d399; }
+.captions-status[data-state="failed"] { color: #f87171; }
+.captions-sources { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
+.captions-file-label { cursor: pointer; }
+.captions-file-label.disabled { opacity: 0.5; pointer-events: none; }
+.captions-hint { font-size: 0.76rem; color: var(--text-muted); margin: 6px 0; flex-basis: 100%; }
+.captions-language-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 10px 0; font-size: 0.9rem; }
+.voice-transcribe-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  font-size: 0.95rem;
+  padding: 2px 4px;
+  opacity: 0.75;
+}
+.voice-transcribe-btn:hover:not(:disabled) { opacity: 1; }
+.voice-transcribe-btn:disabled { opacity: 0.3; cursor: default; }
+.voice-transcript {
+  font-size: 0.88rem;
+  line-height: 1.4;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-inline-start: 2px solid #00ffcc;
+  color: var(--text-primary);
+  max-width: 320px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voice-transcript[data-state="working"] { opacity: 0.75; }
+.voice-transcript[data-state="failed"] { border-color: #f87171; color: var(--text-muted); }
+
+/* Create form: a room without or with a lobby. */
+.lobby-choice {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.lobby-choice legend { font-size: 0.8rem; color: var(--text-muted); padding: 0 4px; }

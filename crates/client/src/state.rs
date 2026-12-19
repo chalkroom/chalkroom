@@ -81,6 +81,15 @@ pub struct MemberUi {
     pub link: LinkUi,
 }
 
+/// The room's link graph for the mesh map: which pairs of members report a direct link to
+/// each other, and who the room's introducers are (the members that stay on the relays).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeshUi {
+    /// Each linked pair once, lower pubkey first.
+    pub edges: Vec<(String, String)>,
+    pub introducers: Vec<String>,
+}
+
 /// Browser-native microphone processing requested via getUserMedia constraints.
 /// Held in RAM only; resets to all-on on reload.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +285,14 @@ pub struct ControlPromptUi {
     pub takes_over: Option<String>,
 }
 
+/// Someone asking to be let into a waiting room, as an admin's tab shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct JoinRequestUi {
+    pub pubkey: String,
+    pub name: String,
+    pub tag: String,
+}
+
 /// Room settings chosen at creation: caps (`None` = unlimited) and the `&relays=` value
 /// (`None` = the public relays).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -287,6 +304,8 @@ pub struct RoomCaps {
     pub hide_ip: bool,
     /// The room key also needs a password: the link gets a fresh salt (`pw`).
     pub password: bool,
+    /// A waiting room: the invite link only lets people ask, an admin lets them in (`ask`).
+    pub ask: bool,
     pub relays: Option<String>,
 }
 
@@ -381,6 +400,26 @@ pub struct FolderView {
     pub missing: bool,
 }
 
+/// Members that announced a verified copy of each file card (`protocol::mirror`), by file
+/// id: provided as context, so every card's Download follows it.
+#[derive(Clone, Copy)]
+pub struct FileHolders(pub leptos::prelude::RwSignal<HashMap<String, Vec<String>>>);
+
+/// Whether the file of card `file_id` by `author` can be asked for right now: from its
+/// author or from a member holding a copy, over a direct link.
+pub fn file_reachable(members: &[MemberUi], holders: Option<&Vec<String>>, author: &str) -> bool {
+    members
+        .iter()
+        .any(|m| m.link == LinkUi::Direct && (m.pubkey == author || holders.is_some_and(|h| h.contains(&m.pubkey))))
+}
+
+/// How many members other than its author hold a copy of card `file_id` and are in the room.
+pub fn file_copies(members: &[MemberUi], holders: Option<&Vec<String>>, author: &str) -> usize {
+    holders.map_or(0, |h| {
+        h.iter().filter(|pk| pk.as_str() != author && members.iter().any(|m| &m.pubkey == *pk && m.link != LinkUi::Me)).count()
+    })
+}
+
 pub fn format_file_size(bytes: u64) -> String {
     const KB: f64 = 1024.0;
     const MB: f64 = KB * 1024.0;
@@ -428,6 +467,9 @@ pub struct SessionCarry {
     pub identity: Rc<NostrBurnerKey>,
     /// Files we offered, still downloadable from us in the new room, by file id.
     pub shared_files: HashMap<String, web_sys::File>,
+    /// Verified copies of other members' files we serve (`protocol::mirror`), still served
+    /// in the new room.
+    pub mirrored: Vec<crate::session::Mirrored>,
     /// Folders we shared, still browsable in the new room, by card id.
     pub shared_folders: HashMap<String, Rc<crate::folder::Shared>>,
     /// Services we forwarded (id, open to the room) and members we blocked from them:
@@ -565,6 +607,11 @@ pub fn create_room(caps: RoomCaps) -> Result<(), String> {
         params.set("pw", &generate_password_salt());
     } else {
         params.remove("pw");
+    }
+    if caps.ask {
+        params.set("ask", "1");
+    } else {
+        params.remove("ask");
     }
     // History is always on now; links from older builds may still carry `hist`.
     params.remove("hist");

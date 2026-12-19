@@ -1,0 +1,31 @@
+[package]
+name = "captions"
+version = "0.1.0"
+edition = "2021"
+description = "Local captions for dchat: Whisper speech-to-text run inside the tab (a Web Worker), never on a server"
+
+[features]
+# Nothing here: Trunk passes the page's `--features e2e-hooks` to every crate it builds.
+e2e-hooks = []
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "captions-worker"
+path = "src/worker.rs"
+
+[dependencies]
+anyhow = "1"
+candle-core = { version = "0.9", default-features = false }
+candle-nn = { version = "0.9", default-features = false }
+candle-transformers = { version = "0.9", default-features = false }
+serde_json = "1"
+tokenizers = { version = "0.21", default-features = false, features = ["unstable_wasm"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+console_error_panic_hook = "0.1"
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["DedicatedWorkerGlobalScope", "MessageEvent"] }
+getrandom = { version = "0.3", features = ["wasm_js"] }

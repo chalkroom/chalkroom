@@ -9,3 +9,5 @@ e2e/playwright-report/
 .wrangler/
 # Wrangler local secrets (TURN token for `wrangler dev`): never commit
 .dev.vars
+# The speech model for local captions (`make captions-model`)
+crates/client/models/*.gguf

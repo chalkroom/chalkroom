@@ -45,6 +45,7 @@ impl RoomSession {
             caption,
             media: None,
             folder: Some(FolderInfo { files: picked.files }),
+            hash: None,
         };
         if !body.is_well_formed() {
             return Err("Not a folder name".into());
