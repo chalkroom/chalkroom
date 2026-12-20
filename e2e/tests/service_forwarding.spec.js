@@ -3,8 +3,8 @@ import { createRoom, expectDirectMesh, expectNoStorage, inviteFrom, joinRoom, me
 
 test.describe.configure({ timeout: 120000 });
 
-// Two chalkroom-host apps run for the suite (playwright.config.js): the sharer's may forward
-// "Dev site" (the dev server itself), the viewer's has nothing to forward.
+// Two chalkroom-host apps run for the suite (playwright.config.js), started with no options.
+// The sharer adds "Dev site" (the dev server itself) in the panel; the viewer adds nothing.
 const SHARER_APP = 7499;
 const VIEWER_APP = 7498;
 const CODE = 'TEST-0000';
@@ -42,6 +42,13 @@ async function pairApp(page, port) {
 }
 
 const myService = (page) => page.locator('#my-services .my-service');
+
+/** Add a service to the page's own list (not shared yet), as its person would type it. */
+async function addService(page, address, label = '') {
+  await page.locator('#service-add-address').fill(address);
+  await page.locator('#service-add-label').fill(label);
+  await page.locator('#service-add-btn').click();
+}
 const offer = (page) => page.locator('#service-offers .service-offer');
 
 /** The local address the viewer's app listens on, as the panel shows it. */
@@ -62,6 +69,8 @@ async function sharing(browser, names = ['Ana', 'Bo']) {
   const { members, invite } = await room(browser, names);
   const [ana, bo] = members;
   await pairApp(ana.page, SHARER_APP);
+  // Pasted as a web address: only host:port is kept.
+  await addService(ana.page, `${SITE}/index.html`, 'Dev site');
   await expect(myService(ana.page)).toContainText('Dev site');
   await myService(ana.page).locator('.service-share-btn').click();
   await expect(myService(ana.page)).toHaveAttribute('data-shared', 'true');
@@ -239,4 +248,63 @@ test('a rotated link keeps the service shared; members connect again', async ({ 
   await offer(bo.page).locator('.service-request-btn').click();
   await ana.page.locator('.service-prompt .service-allow-btn').click();
   expect((await fetch(`${await localUrl(bo.page)}/health`)).ok).toBe(true);
+});
+
+test('the list of services is kept in the tab: added, refused, removed, at most four, never shared unasked', async ({ browser }) => {
+  const { members: [ana, bo] } = await room(browser, ['Ana', 'Bo']);
+  // Without the app there is nothing to add to.
+  await openServices(ana.page);
+  await expect(ana.page.locator('#service-add-form')).toHaveCount(0);
+  await ana.page.locator('#services-modal .modal-title-row button').click();
+  await pairApp(ana.page, SHARER_APP);
+  await pairApp(bo.page, VIEWER_APP);
+  await expect(myService(ana.page)).toHaveCount(0);
+
+  // Not an address: said so, nothing added.
+  for (const bad of ['', 'localhost', 'ftp://127.0.0.1:21', '127.0.0.1:99999', 'a b:80']) {
+    await addService(ana.page, bad, 'Nope');
+    await expect(ana.page.locator('.service-add-error')).toBeVisible();
+    await expect(myService(ana.page)).toHaveCount(0);
+  }
+  await addService(ana.page, '127.0.0.1:3333');
+  await expect(ana.page.locator('.service-add-error')).toHaveCount(0);
+  await expect(myService(ana.page)).toHaveCount(1);
+  await expect(myService(ana.page).locator('.service-label')).toHaveText('Service 1');
+  await expect(myService(ana.page).locator('.service-target')).toHaveText('127.0.0.1:3333');
+  await expect(ana.page.locator('#service-add-address')).toHaveValue('');
+  // Listed is not shared: the room hears nothing until Share is pressed.
+  await expect(myService(ana.page)).toHaveAttribute('data-shared', 'false');
+  await ana.page.waitForTimeout(1500);
+  await expect(offer(bo.page)).toHaveCount(0);
+
+  // Removed, and the id is free again; the form goes away at four.
+  await myService(ana.page).locator('.service-remove-btn').click();
+  await expect(myService(ana.page)).toHaveCount(0);
+  for (const [i, name] of ['One', 'Two', 'Three', 'Four'].entries()) {
+    await addService(ana.page, `127.0.0.1:${3333 + i}`, name);
+    await expect(myService(ana.page)).toHaveCount(i + 1);
+  }
+  await expect(ana.page.locator('#service-add-form')).toHaveCount(0);
+  await myService(ana.page).nth(1).locator('.service-remove-btn').click();
+  await expect(ana.page.locator('#service-add-form')).toBeVisible();
+  await expect(myService(ana.page).locator('.service-label')).toHaveText(['One', 'Three', 'Four']);
+
+  // The first works end to end; one that points at a closed port just fails to connect.
+  await myService(ana.page).first().locator('.service-share-btn').click();
+  await expect(myService(ana.page).first().locator('.service-remove-btn')).toHaveCount(0);
+  await expect(offer(bo.page)).toHaveCount(1);
+  await expect(offer(bo.page)).toContainText('One');
+  await expect(offer(bo.page)).not.toContainText('127.0.0.1:3333');
+  await offer(bo.page).locator('.service-request-btn').click();
+  await ana.page.locator('.service-prompt .service-allow-btn').click();
+  expect((await fetch(`${await localUrl(bo.page)}/health`)).ok).toBe(true);
+
+  // The list is the tab's: it survives the app being paired again, and a reload forgets it.
+  await fetch(`http://127.0.0.1:${SHARER_APP}/__test/reset`, { method: 'POST' });
+  await expect(myService(ana.page)).toHaveCount(0);
+  await ana.page.locator('#services-modal .modal-title-row button').click();
+  await pairApp(ana.page, SHARER_APP);
+  await expect(myService(ana.page).locator('.service-label')).toHaveText(['One', 'Three', 'Four']);
+  await expect(myService(ana.page).first()).toHaveAttribute('data-shared', 'false');
+  expect(await ana.page.evaluate(() => localStorage.length + sessionStorage.length)).toBe(0);
 });

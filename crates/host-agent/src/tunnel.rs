@@ -1,7 +1,8 @@
 //! Forwarded services (`protocol::tunnel`): the TCP ends of the tunnel.
 //!
-//! On the sharer's computer a *forward* chan connects each stream the tab opens to one of
-//! the services this app was started with (`--forward`, nothing else can be reached). On a
+//! On the sharer's computer a *forward* chan connects each stream the tab opens to the
+//! address the paired tab named for that chan (what the user typed into their own chalkroom
+//! tab; a member of the room never names one). On a
 //! viewer's computer a *listen* chan accepts connections on a loopback port and makes each
 //! one a stream. Frames travel to and from the paired tab as binary WebSocket messages;
 //! which member is on the other side, and whether they are allowed, is the tab's business.
@@ -11,7 +12,6 @@
 //! and when the tab's socket goes away.
 
 use protocol::tunnel::{Frame, FrameKind, ReceiveWindow, SendCredit, MAX_PAYLOAD, MAX_STREAMS};
-use protocol::ServiceSpec;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -24,33 +24,6 @@ use tokio::task::AbortHandle;
 /// Chans one tab may hold: every member on every service of a sharer, with room to spare.
 const MAX_CHANS: usize = 64;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// A service this app may forward: `--forward [label=]host:port`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Target {
-    pub label: String,
-    pub addr: String,
-}
-
-/// `[label=]host:port`. The label is what the room sees; without one it is `Service N`.
-pub fn parse_target(input: &str, index: usize) -> Result<Target, String> {
-    let (label, addr) = match input.split_once('=') {
-        Some((label, addr)) => (protocol::tunnel::clean_label(label), addr.trim()),
-        None => (String::new(), input.trim()),
-    };
-    let (host, port) = addr.rsplit_once(':').ok_or_else(|| format!("{input}: expected host:port"))?;
-    let host_ok = !host.is_empty() && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:[]".contains(c));
-    if !host_ok || !port.parse::<u16>().is_ok_and(|p| p > 0) {
-        return Err(format!("{input}: expected host:port"));
-    }
-    let label = if label.is_empty() { format!("Service {}", index + 1) } else { label };
-    Ok(Target { label, addr: addr.to_string() })
-}
-
-/// The services as the paired tab is told (the room never sees `target`).
-pub fn specs(targets: &[Target]) -> Vec<ServiceSpec> {
-    targets.iter().enumerate().map(|(id, t)| ServiceSpec { id: id as u8, label: t.label.clone(), target: t.addr.clone() }).collect()
-}
 
 struct Stream {
     /// Tells this stream apart from a later one under the same number.
@@ -89,7 +62,6 @@ impl Drop for Chan {
 }
 
 pub struct Tunnels {
-    targets: Vec<Target>,
     chans: Mutex<HashMap<u32, Chan>>,
     /// Frames for the tab (`Frame::encode_agent`).
     out: mpsc::UnboundedSender<Vec<u8>>,
@@ -100,29 +72,26 @@ pub struct Tunnels {
 
 impl Tunnels {
     /// The tunnels, and the frames they produce for the paired tab.
-    pub fn new(targets: Vec<Target>) -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
+    pub fn new() -> (Arc<Self>, mpsc::UnboundedReceiver<Vec<u8>>) {
         let (out, frames) = mpsc::unbounded_channel();
-        (Arc::new(Self { targets, chans: Mutex::new(HashMap::new()), out, next_token: AtomicU64::new(1), epoch: AtomicU64::new(0) }), frames)
-    }
-
-    pub fn targets(&self) -> &[Target] {
-        &self.targets
+        (Arc::new(Self { chans: Mutex::new(HashMap::new()), out, next_token: AtomicU64::new(1), epoch: AtomicU64::new(0) }), frames)
     }
 
     fn send(&self, chan: u32, frame: Frame) {
         let _ = self.out.send(frame.encode_agent(chan));
     }
 
-    /// Streams the tab opens on `chan` connect to service `service`. `None`: no such
-    /// service, or too many chans. Returns the service's label.
-    pub fn forward(&self, chan: u32, service: u8) -> Option<String> {
-        let target = self.targets.get(service as usize)?;
+    /// Streams the tab opens on `chan` connect to `target` (`host:port`). `None`: not an
+    /// address, or too many chans. Returns the address as it will be dialed.
+    pub fn forward(&self, chan: u32, target: &str) -> Option<String> {
+        // Only a plain host:port, exactly as the tab's own check produces it.
+        let addr = protocol::tunnel::target_from_input(target).filter(|addr| addr == target)?;
         let mut chans = self.chans.lock().expect("tunnel lock");
         if chans.len() >= MAX_CHANS && !chans.contains_key(&chan) {
             return None;
         }
-        chans.insert(chan, Chan { kind: Kind::Forward(target.addr.clone()), streams: HashMap::new() });
-        Some(target.label.clone())
+        chans.insert(chan, Chan { kind: Kind::Forward(addr.clone()), streams: HashMap::new() });
+        Some(addr)
     }
 
     /// Listen on a loopback port: each connection becomes a stream on `chan`. Returns the port.
@@ -309,23 +278,4 @@ impl Tunnels {
 enum Connection {
     Ready(TcpStream),
     To(String),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_targets_from_the_command_line() {
-        assert_eq!(parse_target("127.0.0.1:8188", 0), Ok(Target { label: "Service 1".into(), addr: "127.0.0.1:8188".into() }));
-        assert_eq!(parse_target("ComfyUI=127.0.0.1:8188", 0), Ok(Target { label: "ComfyUI".into(), addr: "127.0.0.1:8188".into() }));
-        assert_eq!(parse_target(" My  NAS =nas.local:443", 2).unwrap().label, "My NAS");
-        assert_eq!(parse_target("[::1]:8080", 1).unwrap().addr, "[::1]:8080");
-        for bad in ["", "localhost", "host:0", "host:99999", "a b:80", "http://host:80", "=host:"] {
-            assert!(parse_target(bad, 0).is_err(), "{bad}");
-        }
-        let targets = vec![parse_target("a=h:1", 0).unwrap(), parse_target("h:2", 1).unwrap()];
-        let specs = specs(&targets);
-        assert_eq!((specs[1].id, specs[1].label.as_str(), specs[1].target.as_str()), (1, "Service 2", "h:2"));
-    }
 }

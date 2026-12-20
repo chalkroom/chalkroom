@@ -20,6 +20,10 @@ pub enum ServiceAction {
     Revoke { id: u8, member: String },
     Block { member: String },
     Unblock { member: String },
+    /// Add a service of this computer or network to the list (not shared yet).
+    Add { label: String, address: String },
+    /// Take it off the list.
+    Remove { id: u8 },
     Request { sharer: String, id: u8 },
     Release { sharer: String, id: u8 },
     /// Open the chalkroom-host dialog.
@@ -37,9 +41,9 @@ pub fn badge_count(ui: &ServicesUi) -> usize {
     ui.offers.len() + ui.prompts.len()
 }
 
-/// Whether the 🔌 button has anything to open.
+/// Whether the 🔌 button has anything to open (with the app connected: the list to fill).
 pub fn has_any(ui: &ServicesUi) -> bool {
-    !ui.offers.is_empty() || !ui.mine.is_empty()
+    !ui.offers.is_empty() || !ui.mine.is_empty() || ui.app
 }
 
 pub fn modal(
@@ -48,6 +52,22 @@ pub fn modal(
     names: ReadSignal<HashMap<String, String>>,
     act: impl Fn(ServiceAction) + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
+    // The add form lives outside the list, so typing survives the list's updates.
+    let (address, set_address) = signal(String::new());
+    let (label, set_label) = signal(String::new());
+    let (bad_address, set_bad_address) = signal(false);
+    let can_add = Memo::new(move |_| services.with(|ui| ui.app && ui.mine.len() < protocol::tunnel::MAX_SERVICES));
+    let add = move || {
+        let typed = address.get_untracked();
+        if protocol::tunnel::target_from_input(&typed).is_none() {
+            set_bad_address.set(true);
+            return;
+        }
+        set_bad_address.set(false);
+        act(ServiceAction::Add { label: label.get_untracked(), address: typed });
+        set_address.set(String::new());
+        set_label.set(String::new());
+    };
     view! {
         <div class="modal-backdrop" on:click=move |_| act(ServiceAction::Close)>
             <div id="services-modal" class="modal-content services-modal" on:click=|ev| ev.stop_propagation()>
@@ -74,20 +94,54 @@ pub fn modal(
                 <div id="my-services" class="service-list">
                     {move || {
                         let ui = services.get();
-                        if ui.mine.is_empty() {
+                        if !ui.app {
                             view! {
                                 <p class="lobby-hint services-forward-hint">{move || t(lang.get(), "services_forward_hint")}</p>
-                                {(!ui.app).then(|| view! {
-                                    <button class="btn btn-secondary btn-sm service-get-app-btn" on:click=move |_| act(ServiceAction::GetApp)>
-                                        {move || t(lang.get(), "btn_service_get_app")}
-                                    </button>
-                                })}
+                                <button class="btn btn-secondary btn-sm service-get-app-btn" on:click=move |_| act(ServiceAction::GetApp)>
+                                    {move || t(lang.get(), "btn_service_get_app")}
+                                </button>
                             }.into_any()
                         } else {
                             ui.mine.into_iter().map(|mine| my_row(lang, mine, names, act)).collect_view().into_any()
                         }
                     }}
                 </div>
+                {move || can_add.get().then(|| view! {
+                    <form id="service-add-form" class="service-add-form" autocomplete="off" on:submit=move |ev| {
+                        ev.prevent_default();
+                        add();
+                    }>
+                        <input
+                            type="text"
+                            id="service-add-address"
+                            class="lobby-input"
+                            autocomplete="off"
+                            spellcheck="false"
+                            maxlength="300"
+                            placeholder=move || t(lang.get(), "service_add_address")
+                            prop:value=move || address.get()
+                            on:input=move |ev| {
+                                set_address.set(event_target_value(&ev));
+                                set_bad_address.set(false);
+                            }
+                        />
+                        <input
+                            type="text"
+                            id="service-add-label"
+                            class="lobby-input"
+                            autocomplete="off"
+                            maxlength="32"
+                            placeholder=move || t(lang.get(), "service_add_label")
+                            prop:value=move || label.get()
+                            on:input=move |ev| set_label.set(event_target_value(&ev))
+                        />
+                        <button type="submit" id="service-add-btn" class="btn btn-secondary btn-sm">{move || t(lang.get(), "btn_service_add")}</button>
+                    </form>
+                    {move || bad_address.get().then(|| view! {
+                        <p class="lobby-hint service-add-error" role="alert">{move || t(lang.get(), "service_add_bad")}</p>
+                    })}
+                    <p class="lobby-hint service-add-hint">{move || t(lang.get(), "service_add_hint")}</p>
+                })}
 
                 {move || {
                     let blocked = services.with(|ui| ui.blocked.clone());
@@ -219,6 +273,9 @@ fn my_row(
         None => view! {
             <button class="btn btn-call btn-sm service-share-btn" on:click=move |_| act(ServiceAction::Share { id })>
                 {move || t(lang.get(), "btn_service_share")}
+            </button>
+            <button class="btn btn-secondary btn-sm service-remove-btn" on:click=move |_| act(ServiceAction::Remove { id })>
+                {move || t(lang.get(), "btn_service_revoke")}
             </button>
         }
         .into_any(),

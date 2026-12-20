@@ -1,5 +1,5 @@
 //! Turning input events into real OS input. One backend per platform, plus a recorder for
-//! tests (`--mock-injector`).
+//! tests (`CHALKROOM_HOST_TEST_CODE`).
 
 pub mod mock;
 pub mod win_input;
@@ -23,7 +23,6 @@ pub struct Caps {
 impl Caps {
     pub fn to_agent_caps(&self) -> AgentCaps {
         AgentCaps {
-            services: Vec::new(),
             mouse_keyboard: self.mouse_keyboard.is_ok(),
             mouse_keyboard_error: self.mouse_keyboard.clone().err(),
             pads: *self.pads.as_ref().unwrap_or(&0),

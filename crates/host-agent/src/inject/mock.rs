@@ -1,4 +1,4 @@
-//! Records what would have been injected (tests and `--mock-injector`).
+//! Records what would have been injected (tests and `CHALKROOM_HOST_TEST_CODE`).
 
 use super::{Caps, Injector};
 use protocol::{DomCode, MouseButton, PadState, PointerMode};

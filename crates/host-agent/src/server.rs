@@ -1,8 +1,9 @@
 //! The localhost WebSocket the sharer's chalkroom tab connects to.
 //!
 //! Before anything else: the Host header must be this loopback port (no DNS rebinding), the
-//! Origin must be an allowed chalkroom site, and the tab must prove it knows the one-time code
-//! (and check that we know it too). One paired tab at a time.
+//! Origin must be a web site that may pair (a built-in list, else the site that paired first,
+//! else any until one has), and the tab must prove it knows the one-time code (and check
+//! that we know it too). One paired tab at a time.
 
 use crate::config::{AgentConfig, TokenBucket};
 use crate::engine::{EngineCmd, EngineEvent, EngineHandle};
@@ -48,6 +49,8 @@ pub struct AgentState {
     pub caps: AgentCaps,
     pub os: AgentOs,
     pairing: Mutex<Pairing>,
+    /// Without a built-in list: the site that paired first, the only one allowed from then on.
+    trusted: Mutex<Option<String>>,
     engine: EngineHandle,
     pub tunnels: Arc<Tunnels>,
     unauthenticated: AtomicUsize,
@@ -79,6 +82,7 @@ impl AgentState {
             caps,
             os,
             pairing: Mutex::new(Pairing::new(fixed_code)),
+            trusted: Mutex::new(None),
             engine,
             tunnels,
             unauthenticated: AtomicUsize::new(0),
@@ -202,22 +206,23 @@ async fn entry(
         return "chalkroom-host: connect from chalkroom's \"Remote control\" dialog\n".into_response();
     };
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    if !state.cfg.origin_allowed(origin) {
+    let trusted = state.trusted.lock().expect("trusted lock").clone();
+    let Some(site) = state.cfg.site(origin, trusted.as_deref()) else {
         return (StatusCode::FORBIDDEN, "origin not allowed").into_response();
-    }
+    };
     if state.unauthenticated.fetch_add(1, Ordering::SeqCst) >= state.cfg.max_unauthenticated {
         state.unauthenticated.fetch_sub(1, Ordering::SeqCst);
         return (StatusCode::SERVICE_UNAVAILABLE, "too many connections").into_response();
     }
     let slot = UnauthSlot(state.clone());
-    ws.max_message_size(state.cfg.max_frame_bytes).on_upgrade(move |socket| connection(socket, state, slot))
+    ws.max_message_size(state.cfg.max_frame_bytes).on_upgrade(move |socket| connection(socket, state, slot, site))
 }
 
 fn text(message: &AgentToTab) -> Outgoing {
     Outgoing::Text(serde_json::to_string(message).unwrap_or_default())
 }
 
-async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot) {
+async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot, site: String) {
     let (mut sink, mut stream) = socket.split();
     let (tx, mut rx) = mpsc::unbounded_channel::<Outgoing>();
     let ping_every = state.cfg.ping_interval;
@@ -262,7 +267,7 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
         agent: format!("chalkroom-host {}", env!("CARGO_PKG_VERSION")),
     }));
 
-    let generation = match authenticate(&mut stream, &state, &tx, &agent_nonce).await {
+    let generation = match authenticate(&mut stream, &state, &tx, &agent_nonce, &site).await {
         Some(generation) => generation,
         None => {
             drop(tx);
@@ -323,6 +328,7 @@ async fn authenticate(
     state: &Arc<AgentState>,
     tx: &mpsc::UnboundedSender<Outgoing>,
     agent_nonce: &str,
+    site: &str,
 ) -> Option<u64> {
     let refuse = |reason: RefuseReason, code: u16| {
         let _ = tx.send(text(&AgentToTab::Refused { reason }));
@@ -349,7 +355,7 @@ async fn authenticate(
             None
         }
         Ok(TabToAgent::Hello { client_nonce, proof, .. }) => {
-            let outcome = state.pairing.lock().expect("pairing lock").try_pair(agent_nonce, &client_nonce, &proof, now);
+            let outcome = state.pairing.lock().expect("pairing lock").try_pair(site, agent_nonce, &client_nonce, &proof, now);
             match outcome {
                 PairOutcome::Paired { token, ack } => {
                     // A fresh session: nothing from an earlier tab carries over.
@@ -357,7 +363,27 @@ async fn authenticate(
                     state.tunnels.close_all();
                     let generation = take_over(state, tx);
                     let _ = tx.send(text(&AgentToTab::Paired { proof: ack, token, caps: state.caps.clone() }));
-                    state.print("Paired with chalkroom. Waiting for you to allow someone to control this computer.");
+                    // The code was typed into this site: from now on it is the only one.
+                    let first = state.cfg.allowed_origins.is_empty() && {
+                        let mut trusted = state.trusted.lock().expect("trusted lock");
+                        match trusted.as_deref() {
+                            Some(t) if t != site => {
+                                // Another site paired while this socket was open: not this one.
+                                drop(trusted);
+                                state.stop("another site tried to connect");
+                                return None;
+                            }
+                            Some(_) => false,
+                            None => {
+                                *trusted = Some(site.to_string());
+                                true
+                            }
+                        }
+                    };
+                    state.print(format!("Connected to chalkroom at {site}. Nothing happens here unless you allow it there."));
+                    if first {
+                        state.print(format!("Only {site} can connect until you close chalkroom-host."));
+                    }
                     Some(generation)
                 }
                 PairOutcome::Refused(reason) => {
@@ -370,7 +396,7 @@ async fn authenticate(
                         tokio::time::sleep(state.cfg.bad_code_delay).await;
                     }
                     if let RefuseReason::Locked { retry_secs } = reason {
-                        state.print(format!("Too many wrong codes: pairing paused for {retry_secs} s."));
+                        state.print(format!("Too many wrong codes from {site}: it has to wait {retry_secs} s."));
                         state.announce_code();
                     }
                     refuse(reason, code);
@@ -457,8 +483,8 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                             state.engine.send(EngineCmd::Input { who, events: ev });
                         }
                     }
-                    TabToAgent::Forward { chan, service } => match state.tunnels.forward(chan, service) {
-                        Some(label) => state.print(format!("Forwarding {label} to a member you allowed in chalkroom.")),
+                    TabToAgent::Forward { chan, target } => match state.tunnels.forward(chan, &target) {
+                        Some(addr) => state.print(format!("Forwarding {addr} to a member you allowed in chalkroom.")),
                         None => {
                             let _ = tx.send(self::text(&AgentToTab::ChanClosed { chan }));
                         }

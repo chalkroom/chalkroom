@@ -1,6 +1,6 @@
 # Publish chalkroom-host downloads: push a tag like `host-v0.1.0` (or run manually with one).
 # Optional repository variable CHALKROOM_HOST_ORIGINS bakes your chalkroom site(s) into the
-# binaries, so users don't need --allow-origin.
+# binaries, so they accept only those sites (otherwise: the first site the code is typed into).
 name: chalkroom-host release
 
 on:

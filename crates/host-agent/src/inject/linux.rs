@@ -51,11 +51,11 @@ impl Default for UinputInjector {
 
 fn explain(err: &io::Error) -> String {
     match err.kind() {
-        io::ErrorKind::PermissionDenied => "no permission to use /dev/uinput: install dist/60-chalkroom-host.rules \
-            (see the README), then log out and back in"
+        io::ErrorKind::PermissionDenied => "no permission to create input devices (/dev/uinput): start chalkroom-host \
+            again in a terminal and accept its one-time setup; if you did, log out and back in once"
             .into(),
-        io::ErrorKind::NotFound => "/dev/uinput is missing: run `sudo modprobe uinput` \
-            (and add `uinput` to /etc/modules-load.d/ to keep it)"
+        io::ErrorKind::NotFound => "/dev/uinput is missing: start chalkroom-host again in a terminal and accept \
+            its one-time setup"
             .into(),
         _ => format!("cannot create virtual input devices: {err}"),
     }

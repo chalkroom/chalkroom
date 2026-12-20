@@ -1,5 +1,7 @@
 //! Who may connect: one chalkroom tab at a time, proven by a one-time code the user reads from
-//! this terminal. Pure (the clock is passed in) and unit-tested.
+//! this terminal. Wrong codes are counted per web site, so a page that guesses pauses only
+//! itself and can't keep the user's own site from pairing. Pure (the clock is passed in)
+//! and unit-tested.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -10,10 +12,14 @@ use protocol::{
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
 use rand::{Rng, RngExt};
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// Wrong codes allowed before the code is burned and pairing pauses.
+/// Wrong codes one site may send before pairing pauses for it. The code has 40 bits, and
+/// a site gets five tries per pause, so it is never burned by guesses.
 pub const MAX_FAILURES: u32 = 5;
+/// Sites whose wrong codes are counted apart; any more share one count.
+const MAX_TRACKED_SITES: usize = 32;
 const FIRST_LOCKOUT: Duration = Duration::from_secs(30);
 const MAX_LOCKOUT: Duration = Duration::from_secs(600);
 /// A dropped tab may come back (reload-free reconnect) within this long.
@@ -38,14 +44,20 @@ struct Session {
     disconnected_at: Option<Instant>,
 }
 
-#[derive(Debug)]
-pub struct Pairing {
-    code: String,
-    /// `--test-code`: never rotated (end-to-end tests only).
-    fixed: bool,
+#[derive(Debug, Default)]
+struct Strikes {
     failures: u32,
     lockouts: u32,
     locked_until: Option<Instant>,
+}
+
+#[derive(Debug)]
+pub struct Pairing {
+    code: String,
+    /// A test code: never rotated (end-to-end tests only).
+    fixed: bool,
+    /// Wrong codes by site (`""`: every site past `MAX_TRACKED_SITES`).
+    strikes: HashMap<String, Strikes>,
     session: Option<Session>,
 }
 
@@ -59,9 +71,7 @@ impl Pairing {
         Self {
             fixed: fixed_code.is_some(),
             code: fixed_code.unwrap_or_else(random_code),
-            failures: 0,
-            lockouts: 0,
-            locked_until: None,
+            strikes: HashMap::new(),
             session: None,
         }
     }
@@ -79,16 +89,17 @@ impl Pairing {
         if !self.fixed {
             self.code = random_code();
         }
-        self.failures = 0;
     }
 
-    /// Pair a tab. A connected session makes us busy; a disconnected one (the tab was
-    /// reloaded or closed) is replaced by whoever types the current code.
-    pub fn try_pair(&mut self, agent_nonce: &str, client_nonce: &str, proof: &str, now: Instant) -> PairOutcome {
+    /// Pair a tab of `site` (its browser origin). A connected session makes us busy; a
+    /// disconnected one (the tab was reloaded or closed) is replaced by whoever types the
+    /// current code.
+    pub fn try_pair(&mut self, site: &str, agent_nonce: &str, client_nonce: &str, proof: &str, now: Instant) -> PairOutcome {
         if self.session.as_ref().is_some_and(|s| s.connected) {
             return PairOutcome::Refused(RefuseReason::Busy);
         }
-        if let Some(until) = self.locked_until.filter(|until| now < *until) {
+        let key = if self.strikes.contains_key(site) || self.strikes.len() < MAX_TRACKED_SITES { site } else { "" };
+        if let Some(until) = self.strikes.get(key).and_then(|s| s.locked_until).filter(|until| now < *until) {
             return PairOutcome::Refused(RefuseReason::Locked { retry_secs: (until - now).as_secs().max(1) });
         }
         if pair_proof_matches(&self.code, agent_nonce, client_nonce, proof) {
@@ -97,15 +108,16 @@ impl Pairing {
             self.session = Some(Session { token: token.clone(), connected: true, disconnected_at: None });
             // One-time: the next pairing needs a new code.
             self.rotate();
-            self.lockouts = 0;
+            self.strikes.remove(key);
             return PairOutcome::Paired { token, ack };
         }
-        self.failures += 1;
-        if self.failures >= MAX_FAILURES {
-            self.rotate();
-            self.lockouts += 1;
-            let pause = FIRST_LOCKOUT.saturating_mul(1 << (self.lockouts - 1).min(5)).min(MAX_LOCKOUT);
-            self.locked_until = Some(now + pause);
+        let strikes = self.strikes.entry(key.to_string()).or_default();
+        strikes.failures += 1;
+        if strikes.failures >= MAX_FAILURES {
+            strikes.failures = 0;
+            strikes.lockouts += 1;
+            let pause = FIRST_LOCKOUT.saturating_mul(1 << (strikes.lockouts - 1).min(5)).min(MAX_LOCKOUT);
+            strikes.locked_until = Some(now + pause);
             return PairOutcome::Refused(RefuseReason::Locked { retry_secs: pause.as_secs() });
         }
         PairOutcome::Refused(RefuseReason::BadCode)
@@ -155,6 +167,8 @@ mod tests {
     use super::*;
     use protocol::{normalize_code, pair_ack_matches, pair_proof, resume_ack_matches, resume_proof};
 
+    const SITE: &str = "https://chat.example.com";
+
     #[test]
     fn test_codes_use_the_unambiguous_alphabet() {
         for _ in 0..50 {
@@ -171,12 +185,12 @@ mod tests {
         let mut pairing = Pairing::new(None);
         let code = pairing.display_code().unwrap();
         let proof = pair_proof(&code.to_lowercase(), "an", "cn");
-        let PairOutcome::Paired { token, ack } = pairing.try_pair("an", "cn", &proof, now) else {
+        let PairOutcome::Paired { token, ack } = pairing.try_pair(SITE, "an", "cn", &proof, now) else {
             panic!("the right code pairs");
         };
         assert!(pair_ack_matches(&code, "cn", "an", &ack), "the tab can verify the app knows the code");
         assert_eq!(pairing.display_code(), None, "no code while a session exists");
-        assert!(matches!(pairing.try_pair("an2", "cn2", &pair_proof(&code, "an2", "cn2"), now), PairOutcome::Refused(RefuseReason::Busy)));
+        assert!(matches!(pairing.try_pair(SITE, "an2", "cn2", &pair_proof(&code, "an2", "cn2"), now), PairOutcome::Refused(RefuseReason::Busy)));
 
         // Resume with the token (never sent), within the grace period only.
         pairing.disconnected(now);
@@ -192,7 +206,7 @@ mod tests {
         // The old code is used up.
         let next = pairing.display_code().unwrap();
         assert_ne!(next, code);
-        assert!(matches!(pairing.try_pair("x", "y", &pair_proof(&code, "x", "y"), now), PairOutcome::Refused(RefuseReason::BadCode)));
+        assert!(matches!(pairing.try_pair(SITE, "x", "y", &pair_proof(&code, "x", "y"), now), PairOutcome::Refused(RefuseReason::BadCode)));
     }
 
     #[test]
@@ -200,12 +214,12 @@ mod tests {
         let now = Instant::now();
         let mut pairing = Pairing::new(None);
         let first = pairing.display_code().unwrap();
-        let PairOutcome::Paired { token: old_token, .. } = pairing.try_pair("a", "c", &pair_proof(&first, "a", "c"), now) else {
+        let PairOutcome::Paired { token: old_token, .. } = pairing.try_pair(SITE, "a", "c", &pair_proof(&first, "a", "c"), now) else {
             panic!();
         };
         pairing.disconnected(now);
         let second = pairing.display_code().unwrap();
-        assert!(matches!(pairing.try_pair("a2", "c2", &pair_proof(&second, "a2", "c2"), now), PairOutcome::Paired { .. }));
+        assert!(matches!(pairing.try_pair(SITE, "a2", "c2", &pair_proof(&second, "a2", "c2"), now), PairOutcome::Paired { .. }));
         assert_eq!(
             pairing.try_resume("a3", "c3", &resume_proof(&old_token, "a3", "c3"), now),
             Err(RefuseReason::BadToken),
@@ -214,30 +228,54 @@ mod tests {
     }
 
     #[test]
-    fn test_wrong_codes_burn_the_code_and_pause_pairing() {
+    fn test_wrong_codes_pause_pairing_for_that_site_only() {
         let now = Instant::now();
         let mut pairing = Pairing::new(None);
         let code = pairing.display_code().unwrap();
+        let evil = "https://evil.example";
         for i in 0..MAX_FAILURES - 1 {
-            let outcome = pairing.try_pair("a", "c", &pair_proof("WRONG000", "a", "c"), now);
+            let outcome = pairing.try_pair(evil, "a", "c", &pair_proof("WRONG000", "a", "c"), now);
             assert!(matches!(outcome, PairOutcome::Refused(RefuseReason::BadCode)), "attempt {i}");
         }
-        let locked = pairing.try_pair("a", "c", &pair_proof("WRONG000", "a", "c"), now);
+        let locked = pairing.try_pair(evil, "a", "c", &pair_proof("WRONG000", "a", "c"), now);
         assert!(matches!(locked, PairOutcome::Refused(RefuseReason::Locked { retry_secs: 30 })));
-        // Even the right (old) code no longer works, and nothing works during the pause.
-        let new_code = pairing.display_code().unwrap();
-        assert_ne!(new_code, code);
-        let during = pairing.try_pair("a", "c", &pair_proof(&new_code, "a", "c"), now + Duration::from_secs(10));
+        // Even the right code is refused from that site during its pause...
+        let during = pairing.try_pair(evil, "a", "c", &pair_proof(&code, "a", "c"), now + Duration::from_secs(10));
         assert!(matches!(during, PairOutcome::Refused(RefuseReason::Locked { .. })));
-        let after = pairing.try_pair("a", "c", &pair_proof(&new_code, "a", "c"), now + Duration::from_secs(31));
-        assert!(matches!(after, PairOutcome::Paired { .. }));
+        // ...and the pause doubles when it goes on guessing.
+        let later = now + Duration::from_secs(31);
+        for _ in 0..MAX_FAILURES - 1 {
+            pairing.try_pair(evil, "a", "c", &pair_proof("WRONG000", "a", "c"), later);
+        }
+        let again = pairing.try_pair(evil, "a", "c", &pair_proof("WRONG000", "a", "c"), later);
+        assert!(matches!(again, PairOutcome::Refused(RefuseReason::Locked { retry_secs: 60 })));
+        // The user's own site is not held up, and the code they read is still the one.
+        assert_eq!(pairing.display_code().unwrap(), code);
+        assert!(matches!(pairing.try_pair(SITE, "a", "c", &pair_proof(&code, "a", "c"), now), PairOutcome::Paired { .. }));
+    }
+
+    #[test]
+    fn test_many_guessing_sites_share_one_count() {
+        let now = Instant::now();
+        let mut pairing = Pairing::new(None);
+        for site in 0..MAX_TRACKED_SITES {
+            pairing.try_pair(&format!("https://s{site}.example"), "a", "c", &pair_proof("WRONG000", "a", "c"), now);
+        }
+        // Every further site counts against the same five tries.
+        for site in 0..MAX_FAILURES - 1 {
+            let outcome = pairing.try_pair(&format!("https://more{site}.example"), "a", "c", &pair_proof("WRONG000", "a", "c"), now);
+            assert!(matches!(outcome, PairOutcome::Refused(RefuseReason::BadCode)));
+        }
+        let locked = pairing.try_pair("https://last.example", "a", "c", &pair_proof("WRONG000", "a", "c"), now);
+        assert!(matches!(locked, PairOutcome::Refused(RefuseReason::Locked { .. })));
+        assert!(pairing.strikes.len() <= MAX_TRACKED_SITES + 1);
     }
 
     #[test]
     fn test_fixed_test_code_never_rotates() {
         let now = Instant::now();
         let mut pairing = Pairing::new(Some("TEST0000".into()));
-        assert!(matches!(pairing.try_pair("a", "c", &pair_proof("TEST-0000", "a", "c"), now), PairOutcome::Paired { .. }));
+        assert!(matches!(pairing.try_pair(SITE, "a", "c", &pair_proof("TEST-0000", "a", "c"), now), PairOutcome::Paired { .. }));
         pairing.end_session();
         assert_eq!(pairing.display_code().as_deref(), Some("TEST-0000"));
     }

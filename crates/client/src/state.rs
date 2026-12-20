@@ -222,6 +222,29 @@ pub struct ServicesUi {
     pub offers: Vec<ServiceOfferUi>,
 }
 
+/// A service on this computer or network that this tab may share through chalkroom-host:
+/// typed into the 🔌 panel by the person, kept in RAM (app level, so a rekey or another room
+/// keeps the list; a reload forgets it). Only the label ever leaves the tab for the room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalService {
+    pub id: u8,
+    pub label: String,
+    /// host:port, sent only to this computer's chalkroom-host.
+    pub target: String,
+}
+
+/// Add what the person typed (an address, and the name the room sees) under the lowest
+/// free id. `None`: not an address chalkroom-host can connect to, or the list is full.
+pub fn add_local_service(list: &mut Vec<LocalService>, label: &str, address: &str) -> Option<u8> {
+    let target = protocol::tunnel::target_from_input(address)?;
+    let id = (0..protocol::tunnel::MAX_SERVICES as u8).find(|id| list.iter().all(|s| s.id != *id))?;
+    let label = protocol::tunnel::clean_label(label);
+    let label = if label.is_empty() { format!("Service {}", id + 1) } else { label };
+    list.push(LocalService { id, label, target });
+    list.sort_by_key(|s| s.id);
+    Some(id)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MyServiceUi {
     pub id: u8,
@@ -803,6 +826,22 @@ mod tests {
 
     fn device(kind: &str, id: &str, label: &str) -> DeviceEntry {
         DeviceEntry { kind: kind.into(), device_id: id.into(), label: label.into(), group_id: String::new() }
+    }
+
+    #[test]
+    fn test_local_services_take_the_lowest_free_id() {
+        let mut list = Vec::new();
+        assert_eq!(add_local_service(&mut list, " ComfyUI ", "http://127.0.0.1:8188/"), Some(0));
+        assert_eq!(add_local_service(&mut list, "", "nas.local:443"), Some(1));
+        assert_eq!(list[0], LocalService { id: 0, label: "ComfyUI".into(), target: "127.0.0.1:8188".into() });
+        assert_eq!(list[1].label, "Service 2", "the room never sees an address, so the default name isn't one");
+        assert_eq!(add_local_service(&mut list, "x", "not an address"), None);
+        list.retain(|s| s.id != 0);
+        assert_eq!(add_local_service(&mut list, "a", "h:1"), Some(0));
+        assert_eq!(add_local_service(&mut list, "b", "h:2"), Some(2));
+        assert_eq!(add_local_service(&mut list, "c", "h:3"), Some(3));
+        assert_eq!(add_local_service(&mut list, "d", "h:4"), None, "at most MAX_SERVICES");
+        assert_eq!(list.iter().map(|s| s.id).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
     }
 
     #[test]

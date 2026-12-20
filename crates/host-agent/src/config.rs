@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 pub struct AgentConfig {
     /// The port in the Host header must match (blocks DNS-rebinding attacks).
     pub port: u16,
-    /// Browser origins of chalkroom sites allowed to connect. Never empty.
+    /// Browser origins of chalkroom sites allowed to connect (built in at compile time).
+    /// Empty: any site may try the pairing code, and the first one that pairs becomes the
+    /// only site allowed until the app is closed (`AgentState::site_allowed`).
     pub allowed_origins: Vec<String>,
     /// Sockets that have not paired yet (any website could open one).
     pub max_unauthenticated: usize,
@@ -22,9 +24,6 @@ pub struct AgentConfig {
     pub bad_code_delay: Duration,
     /// Serve `/__test/*` (only with the mock injector).
     pub test_api: bool,
-    /// Services this app may forward to members the user allows (`--forward`): the only
-    /// addresses a tunnel can ever reach.
-    pub forwards: Vec<crate::tunnel::Target>,
 }
 
 impl Default for AgentConfig {
@@ -42,7 +41,6 @@ impl Default for AgentConfig {
             message_burst: 1000.0,
             bad_code_delay: Duration::from_secs(1),
             test_api: false,
-            forwards: Vec::new(),
         }
     }
 }
@@ -72,14 +70,31 @@ impl AgentConfig {
             .is_some_and(|o| self.allowed_origins.iter().any(|a| a == o))
     }
 
+    /// The web site behind an Origin header, when it may try to pair: on the allow-list
+    /// when there is one, else `trusted` (the site that paired first) once there is one,
+    /// else any web site. Never a missing, `null` or non-web origin.
+    pub fn site(&self, origin: Option<&str>, trusted: Option<&str>) -> Option<String> {
+        let site = origin.and_then(web_origin)?;
+        let allowed = if !self.allowed_origins.is_empty() {
+            self.allowed_origins.iter().any(|a| *a == site)
+        } else {
+            trusted.map_or(true, |t| t == site)
+        };
+        allowed.then_some(site)
+    }
+
     pub fn host_allowed(&self, host: Option<&str>) -> bool {
         host.is_some_and(|h| h == format!("127.0.0.1:{}", self.port) || h == format!("localhost:{}", self.port))
     }
 }
 
-/// The origin (`scheme://host[:port]`) of what someone typed or pasted when asked which
-/// chalkroom site may connect: a bare host name (https assumed), a site address, or a whole
-/// room link, whose path and fragment (with the room key) are dropped.
+/// An Origin header as a browser sends it for a web page: exactly `http(s)://host[:port]`.
+pub fn web_origin(origin: &str) -> Option<String> {
+    origin_from_input(origin).filter(|o| o == origin && origin.contains("://"))
+}
+
+/// The origin (`scheme://host[:port]`) of a site address: a bare host name (https assumed),
+/// a site address, or a whole link, whose path and fragment are dropped.
 pub fn origin_from_input(input: &str) -> Option<String> {
     let input = input.trim();
     if input.is_empty() || input.chars().any(char::is_whitespace) {
@@ -157,6 +172,23 @@ mod tests {
         assert!(!cfg.origin_allowed(Some("null")));
         assert!(!cfg.origin_allowed(None));
         assert!(!AgentConfig::default().origin_allowed(Some("https://chat.example.com")), "an empty list allows nobody");
+    }
+
+    #[test]
+    fn test_without_a_list_the_first_site_that_pairs_is_the_only_one() {
+        let open = AgentConfig::default();
+        assert_eq!(open.site(Some("https://chat.example.com"), None).as_deref(), Some("https://chat.example.com"));
+        assert_eq!(open.site(Some("http://127.0.0.1:3333"), None).as_deref(), Some("http://127.0.0.1:3333"));
+        for bad in [None, Some("null"), Some(""), Some("chrome-extension://abcdef"), Some("file://"), Some("https://a.example/"), Some("chat.example.com")] {
+            assert_eq!(open.site(bad, None), None, "{bad:?}");
+        }
+        let trusted = Some("https://chat.example.com");
+        assert!(open.site(Some("https://chat.example.com"), trusted).is_some());
+        assert_eq!(open.site(Some("https://evil.example"), trusted), None, "another site can't even try the code");
+        // A built-in list is never widened by who pairs.
+        let cfg = cfg();
+        assert!(cfg.site(Some("https://chat.example.com"), None).is_some());
+        assert_eq!(cfg.site(Some("https://other.example"), None), None);
     }
 
     #[test]

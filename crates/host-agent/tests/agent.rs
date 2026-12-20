@@ -3,7 +3,6 @@
 use futures_util::{SinkExt, StreamExt};
 use host_agent::engine::Engine;
 use host_agent::inject::mock::{Injected, Recorder, Recording};
-use host_agent::tunnel::Target;
 use host_agent::{router, start, AgentConfig, AgentState};
 use protocol::tunnel::{Frame, FrameKind, STREAM_WINDOW};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -28,11 +27,13 @@ struct Harness {
     state: Arc<AgentState>,
 }
 
+/// An app built for one site (`CHALKROOM_HOST_ORIGINS`).
 async fn start_agent(fixed_code: Option<&str>) -> Harness {
-    start_agent_forwarding(fixed_code, Vec::new()).await
+    start_agent_for(fixed_code, vec![ORIGIN.into()]).await
 }
 
-async fn start_agent_forwarding(fixed_code: Option<&str>, forwards: Vec<Target>) -> Harness {
+/// `origins` empty: the app as people download it, open to the first site that pairs.
+async fn start_agent_for(fixed_code: Option<&str>, origins: Vec<String>) -> Harness {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let recorder = Recorder::new(4);
@@ -40,11 +41,10 @@ async fn start_agent_forwarding(fixed_code: Option<&str>, forwards: Vec<Target>)
     let engine = Engine::new(Box::new(recorder), Box::new(Vec::new), None, Duration::from_millis(300));
     let cfg = AgentConfig {
         port: addr.port(),
-        allowed_origins: vec![ORIGIN.into()],
+        allowed_origins: origins,
         pre_auth_timeout: Duration::from_millis(500),
         bad_code_delay: Duration::from_millis(10),
         test_api: true,
-        forwards,
         ..AgentConfig::default()
     };
     let (status_tx, _status_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -152,8 +152,15 @@ async fn refuses_other_origins_and_hosts() {
     assert!(connect_with(h.addr, Some(ORIGIN), Some(&localhost)).await.is_ok());
 }
 
+async fn try_code(addr: SocketAddr, origin: &str, code: &str) -> Option<AgentToTab> {
+    let mut ws = connect_with(addr, Some(origin), None).await.expect("connect");
+    let nonce = challenge(&mut ws).await;
+    send(&mut ws, &TabToAgent::Hello { v: AGENT_PROTOCOL_VERSION, client_nonce: "c".into(), proof: pair_proof(code, &nonce, "c") }).await;
+    recv(&mut ws).await
+}
+
 #[tokio::test]
-async fn wrong_codes_lock_pairing_and_burn_the_code() {
+async fn wrong_codes_pause_pairing_for_that_site() {
     let h = start_agent(None).await;
     let code = h.state.pairing_code().unwrap();
     for attempt in 0..5 {
@@ -164,11 +171,36 @@ async fn wrong_codes_lock_pairing_and_burn_the_code() {
         assert_eq!(recv(&mut ws).await, Some(AgentToTab::Refused { reason: expected }));
         assert_eq!(recv(&mut ws).await, None, "closed after refusing");
     }
-    assert_ne!(h.state.pairing_code().unwrap(), code, "the code was burned");
+    assert!(matches!(try_code(h.addr, ORIGIN, &code).await, Some(AgentToTab::Refused { reason: RefuseReason::Locked { .. } })));
+}
+
+#[tokio::test]
+async fn without_a_built_in_site_the_first_to_pair_is_the_only_one() {
+    let h = start_agent_for(None, Vec::new()).await;
+    let code = h.state.pairing_code().unwrap();
+    let evil = "https://evil.example";
+    // Never without a web origin, whatever the list.
+    assert!(connect_with(h.addr, None, None).await.is_err(), "no Origin");
+    assert!(connect_with(h.addr, Some("null"), None).await.is_err());
+    assert!(connect_with(h.addr, Some("chrome-extension://abcdefgh"), None).await.is_err());
+    // A page that guesses pauses itself; the code the user reads stays good for their site.
+    for attempt in 0..5 {
+        let refused = try_code(h.addr, evil, "WRONG000").await;
+        let expected = if attempt < 4 { RefuseReason::BadCode } else { RefuseReason::Locked { retry_secs: 30 } };
+        assert_eq!(refused, Some(AgentToTab::Refused { reason: expected }));
+    }
+    assert_eq!(h.state.pairing_code().unwrap(), code);
     let mut ws = connect(h.addr).await;
-    let nonce = challenge(&mut ws).await;
-    send(&mut ws, &TabToAgent::Hello { v: AGENT_PROTOCOL_VERSION, client_nonce: "c".into(), proof: pair_proof(&code, &nonce, "c") }).await;
-    assert!(matches!(recv(&mut ws).await, Some(AgentToTab::Refused { reason: RefuseReason::Locked { .. } })));
+    pair(&mut ws, &code).await;
+    // From now on no other site gets as far as a challenge, even after this tab is gone.
+    assert!(connect_with(h.addr, Some(evil), None).await.is_err());
+    assert!(connect_with(h.addr, Some("http://127.0.0.1:3333"), None).await.is_err());
+    send(&mut ws, &TabToAgent::Bye).await;
+    while recv(&mut ws).await.is_some() {}
+    assert!(connect_with(h.addr, Some(evil), None).await.is_err());
+    let next = h.state.pairing_code().unwrap();
+    let mut again = connect(h.addr).await;
+    pair(&mut again, &next).await;
 }
 
 #[tokio::test]
@@ -355,30 +387,21 @@ async fn recv_data(ws: &mut Ws, chan: u32, stream: u32, len: usize) -> Vec<u8> {
     data
 }
 
-fn target(addr: SocketAddr) -> Vec<Target> {
-    vec![Target { label: "Echo".into(), addr: addr.to_string() }]
-}
-
 #[tokio::test]
-async fn forwards_streams_only_to_the_services_it_was_started_with() {
-    let h = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+async fn forwards_streams_only_to_the_address_the_tab_named() {
+    let h = start_agent(Some("TEST0000")).await;
+    let service = echo_service().await.to_string();
     let mut ws = connect(h.addr).await;
-    let nonce = challenge(&mut ws).await;
-    send(&mut ws, &TabToAgent::Hello { v: AGENT_PROTOCOL_VERSION, client_nonce: "n".into(), proof: pair_proof("TEST0000", &nonce, "n") }).await;
-    match recv(&mut ws).await {
-        Some(AgentToTab::Paired { caps, .. }) => {
-            assert_eq!(caps.services.len(), 1);
-            assert_eq!((caps.services[0].id, caps.services[0].label.as_str()), (0, "Echo"));
-        }
-        other => panic!("expected Paired, got {other:?}"),
+    pair(&mut ws, "TEST0000").await;
+    // Only a plain host:port is taken: nothing that would need interpreting.
+    for (chan, bad) in ["", "localhost", "http://127.0.0.1:80", "127.0.0.1:80/x", "user@127.0.0.1:80", " 127.0.0.1:80", "127.0.0.1:0"].into_iter().enumerate() {
+        send(&mut ws, &TabToAgent::Forward { chan: 20 + chan as u32, target: bad.into() }).await;
+        assert_eq!(recv(&mut ws).await, Some(AgentToTab::ChanClosed { chan: 20 + chan as u32 }), "{bad}");
     }
-    // A service the app was not started with can't be reached.
-    send(&mut ws, &TabToAgent::Forward { chan: 9, service: 1 }).await;
-    assert_eq!(recv(&mut ws).await, Some(AgentToTab::ChanClosed { chan: 9 }));
     // Frames on a chan nobody set up go nowhere.
     send_frame(&mut ws, 5, Frame::open(1)).await;
 
-    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, target: service.clone() }).await;
     send_frame(&mut ws, 1, Frame::open(7)).await;
     send_frame(&mut ws, 1, Frame::data(7, b"hello ")).await;
     send_frame(&mut ws, 1, Frame::data(7, b"service")).await;
@@ -405,10 +428,11 @@ async fn forwards_streams_only_to_the_services_it_was_started_with() {
 async fn a_service_that_refuses_the_connection_closes_the_stream() {
     // A port nothing listens on.
     let free = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
-    let h = start_agent_forwarding(Some("TEST0000"), target(free)).await;
+    let h = start_agent(Some("TEST0000")).await;
+    let service = free.to_string();
     let mut ws = connect(h.addr).await;
     pair(&mut ws, "TEST0000").await;
-    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, target: service.clone() }).await;
     send_frame(&mut ws, 1, Frame::open(3)).await;
     assert_eq!(recv_frame(&mut ws).await, Some((1, Frame::close(3))));
     assert_eq!(h.state.tunnels.open_streams(), 0);
@@ -425,10 +449,11 @@ async fn a_stream_that_overruns_its_window_is_closed() {
             held.push(socket);
         }
     });
-    let h = start_agent_forwarding(Some("TEST0000"), target(addr)).await;
+    let h = start_agent(Some("TEST0000")).await;
+    let service = addr.to_string();
     let mut ws = connect(h.addr).await;
     pair(&mut ws, "TEST0000").await;
-    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, target: service.clone() }).await;
     send_frame(&mut ws, 1, Frame::open(1)).await;
     let chunk = vec![0u8; 8 * 1024];
     let mut closed = false;
@@ -449,13 +474,14 @@ async fn a_stream_that_overruns_its_window_is_closed() {
 #[tokio::test]
 async fn two_apps_carry_a_connection_end_to_end() {
     // The sharer's app forwards the service; the viewer's app listens on a loopback port.
-    let sharer = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+    let sharer = start_agent(Some("TEST0000")).await;
+    let service = echo_service().await.to_string();
     let viewer = start_agent(Some("TEST0000")).await;
     let mut sharer_ws = connect(sharer.addr).await;
     pair(&mut sharer_ws, "TEST0000").await;
     let mut viewer_ws = connect(viewer.addr).await;
     pair(&mut viewer_ws, "TEST0000").await;
-    send(&mut sharer_ws, &TabToAgent::Forward { chan: 4, service: 0 }).await;
+    send(&mut sharer_ws, &TabToAgent::Forward { chan: 4, target: service.clone() }).await;
     send(&mut viewer_ws, &TabToAgent::Listen { chan: 2 }).await;
     let port = match recv(&mut viewer_ws).await {
         Some(AgentToTab::Listening { chan: 2, port }) => port,
@@ -514,7 +540,8 @@ async fn two_apps_carry_a_connection_end_to_end() {
 
 #[tokio::test]
 async fn stopping_or_losing_the_tab_closes_every_forwarded_connection() {
-    let h = start_agent_forwarding(Some("TEST0000"), target(echo_service().await)).await;
+    let h = start_agent(Some("TEST0000")).await;
+    let service = echo_service().await.to_string();
     let mut ws = connect(h.addr).await;
     pair(&mut ws, "TEST0000").await;
     send(&mut ws, &TabToAgent::Listen { chan: 1 }).await;
@@ -539,7 +566,7 @@ async fn stopping_or_losing_the_tab_closes_every_forwarded_connection() {
     let mut ws = connect(h.addr).await;
     let code = h.state.pairing_code().expect("a code for the next pairing");
     pair(&mut ws, &code).await;
-    send(&mut ws, &TabToAgent::Forward { chan: 1, service: 0 }).await;
+    send(&mut ws, &TabToAgent::Forward { chan: 1, target: service.clone() }).await;
     send_frame(&mut ws, 1, Frame::open(1)).await;
     send_frame(&mut ws, 1, Frame::data(1, b"x")).await;
     assert_eq!(recv_data(&mut ws, 1, 1, 1).await, b"x");

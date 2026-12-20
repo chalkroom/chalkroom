@@ -70,6 +70,45 @@ pub fn clean_label(raw: &str) -> String {
     collapsed.chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect()
 }
 
+/// The `host:port` of a service from what its sharer typed into their own tab: `host:port`,
+/// or a pasted web address (`http://127.0.0.1:8188/x`: the scheme gives the port when none is
+/// written, the path is dropped). `None` when it isn't one. The app checks it the same way
+/// before it connects anywhere.
+pub fn target_from_input(input: &str) -> Option<String> {
+    let input = input.trim();
+    let (default_port, rest) = match input.split_once("://") {
+        Some((scheme, rest)) => match scheme.to_ascii_lowercase().as_str() {
+            "http" | "ws" => (Some(80u16), rest),
+            "https" | "wss" => (Some(443), rest),
+            _ => return None,
+        },
+        None => (None, input),
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // An IPv6 host is in brackets; its colons are not the port's.
+    let (host, port) = match authority.strip_prefix('[') {
+        Some(v6) => {
+            let (inner, after) = v6.split_once(']')?;
+            let inner_ok = !inner.is_empty() && inner.chars().all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.');
+            if !inner_ok {
+                return None;
+            }
+            (format!("[{inner}]"), after.strip_prefix(':'))
+        }
+        None => match authority.rsplit_once(':') {
+            Some((host, port)) => (host.to_string(), Some(port)),
+            None => (authority.to_string(), None),
+        },
+    };
+    let host_ok = host.starts_with('[')
+        || (!host.is_empty() && host.len() <= 253 && host.chars().all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-'));
+    let port = match port {
+        Some(port) => port.parse::<u16>().ok().filter(|p| *p > 0)?,
+        None => default_port?,
+    };
+    host_ok.then(|| format!("{}:{port}", host.to_ascii_lowercase()))
+}
+
 /// Why a member is not (or no longer) allowed on a service.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum ServiceEnd {
@@ -587,6 +626,21 @@ impl Chans {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_targets_from_what_people_type() {
+        assert_eq!(target_from_input(" 127.0.0.1:8188 ").as_deref(), Some("127.0.0.1:8188"));
+        assert_eq!(target_from_input("http://127.0.0.1:8188/queue?x=1#y").as_deref(), Some("127.0.0.1:8188"));
+        assert_eq!(target_from_input("https://NAS.local").as_deref(), Some("nas.local:443"));
+        assert_eq!(target_from_input("http://printer/").as_deref(), Some("printer:80"));
+        assert_eq!(target_from_input("[::1]:8080").as_deref(), Some("[::1]:8080"));
+        assert_eq!(target_from_input("http://[fe80::1]/").as_deref(), Some("[fe80::1]:80"));
+        // What the app is sent is what this returned: checking it again changes nothing.
+        assert_eq!(target_from_input("nas.local:443").as_deref(), Some("nas.local:443"));
+        for bad in ["", "localhost", "host:0", "host:99999", "a b:80", "ftp://host:21", "user@host:80", "host:", ":80", "[::1", "[x]:80", "a,b:80"] {
+            assert_eq!(target_from_input(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn test_frames_round_trip_and_refuse_bad_shapes() {

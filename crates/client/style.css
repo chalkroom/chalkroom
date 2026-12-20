@@ -2959,6 +2959,22 @@ button.folder-entry-open {
   font-family: ui-monospace, monospace;
 }
 
+.service-add-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.service-add-form .lobby-input {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+
+.service-add-error {
+  color: var(--danger);
+}
+
 .service-mode[data-open="true"] {
   color: #fcd34d;
   background-color: rgba(245, 158, 11, 0.12);

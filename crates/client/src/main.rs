@@ -170,6 +170,8 @@ fn App() -> impl IntoView {
     let (control, set_control) = signal(ControlUi::default());
     let (services, set_services) = signal(state::ServicesUi::default());
     let (show_services, set_show_services) = signal(false);
+    // What this tab may share through chalkroom-host: the person's own list, RAM only.
+    let local_services = StoredValue::new(Vec::<state::LocalService>::new());
     // As an admin of a waiting room: people asking to be let in.
     let (join_requests, set_join_requests) = signal(Vec::<state::JoinRequestUi>::new());
     let (ask_input, set_ask_input) = signal(false);
@@ -361,6 +363,8 @@ fn App() -> impl IntoView {
             Ok(session) => {
                 session_ref.set_value(Some(session.clone()));
                 session.set_allow_control(allow_control.get_untracked());
+                // Before the app: a rekey shares again what was shared, from this list.
+                session.set_local_services(local_services.get_value());
                 session.attach_agent(agent_link.get_value());
                 // Before anyone joins voice here (a rekey rejoins right after this returns).
                 session.set_audio_settings(audio_settings.get_untracked());
@@ -820,6 +824,19 @@ fn App() -> impl IntoView {
             A::Revoke { id, member } => with_session(&|s| s.revoke_service(id, &member)),
             A::Block { member } => with_session(&|s| s.block_service_member(&member)),
             A::Unblock { member } => with_session(&|s| s.unblock_service_member(&member)),
+            A::Add { label, address } => {
+                let mut list = local_services.get_value();
+                if state::add_local_service(&mut list, &label, &address).is_some() {
+                    local_services.set_value(list.clone());
+                    with_session(&|s| s.set_local_services(list.clone()));
+                }
+            }
+            A::Remove { id } => {
+                let mut list = local_services.get_value();
+                list.retain(|s| s.id != id);
+                local_services.set_value(list.clone());
+                with_session(&|s| s.set_local_services(list.clone()));
+            }
             A::Request { sharer, id } => with_session(&|s| s.request_service(&sharer, id)),
             A::Release { sharer, id } => with_session(&|s| s.release_service(&sharer, id)),
         }

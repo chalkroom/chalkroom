@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 /// Bumped whenever these messages change; the tab and the app must match exactly.
-pub const AGENT_PROTOCOL_VERSION: u32 = 2;
+pub const AGENT_PROTOCOL_VERSION: u32 = 3;
 pub const DEFAULT_AGENT_PORT: u16 = 7448;
 /// Crockford base32: no I, L, O or U, so a code read aloud or retyped survives.
 pub const PAIRING_CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -34,17 +34,6 @@ pub struct AgentCaps {
     /// How many virtual controllers it can create (0 when unavailable).
     pub pads: u8,
     pub pads_error: Option<String>,
-    /// Services this app was started to forward (`--forward`), by id.
-    pub services: Vec<ServiceSpec>,
-}
-
-/// A service the app may forward to members the user allows. `target` (host:port) is for
-/// the user's own tab only: the room is told the label.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServiceSpec {
-    pub id: u8,
-    pub label: String,
-    pub target: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,8 +70,9 @@ pub enum TabToAgent {
     Control { who: u32, name: String, kbm: Option<PointerMode>, pad: Option<u8> },
     Input { who: u32, ev: Vec<InputEvent> },
     /// Forwarding (`protocol::tunnel`; frames travel as binary messages, `Frame::encode_agent`).
-    /// Sharer side: streams opened on `chan` connect to service `service`.
-    Forward { chan: u32, service: u8 },
+    /// Sharer side: streams opened on `chan` connect to `target` (`host:port`, as the user
+    /// typed it into their own tab: `tunnel::target_from_input`). A member never names one.
+    Forward { chan: u32, target: String },
     /// Viewer side: listen on a loopback port; each connection to it is a stream on `chan`.
     Listen { chan: u32 },
     /// End `chan` and every stream on it.
@@ -104,7 +94,7 @@ pub enum AgentToTab {
     Stopped { reason: String },
     /// `Listen` succeeded: `http://127.0.0.1:port` reaches the service.
     Listening { chan: u32, port: u16 },
-    /// `chan` can't be served (no such service, no port to listen on).
+    /// `chan` can't be served (not an address, too many chans, no port to listen on).
     ChanClosed { chan: u32 },
 }
 
@@ -202,7 +192,7 @@ mod tests {
 
     /// The agent wire fingerprint recorded for `AGENT_PROTOCOL_VERSION`. When the test below
     /// fails, bump the version and record the new pair here.
-    const RECORDED: (u32, &str) = (2, "8568f1916624dfbca7b2892fc7dfed204297906dbc664de5e2447d6b5f0b699c");
+    const RECORDED: (u32, &str) = (3, "1d51fa90d53d4d280bfa9ad039e98b90c1a82bded21d8f38745eea97fc8b2611");
 
     fn tab_messages() -> Vec<TabToAgent> {
         vec![
@@ -226,7 +216,7 @@ mod tests {
                     InputEvent::Mode { mode: PointerMode::Desktop },
                 ],
             },
-            TabToAgent::Forward { chan: 1, service: 2 },
+            TabToAgent::Forward { chan: 1, target: "127.0.0.1:8188".into() },
             TabToAgent::Listen { chan: 3 },
             TabToAgent::CloseChan { chan: 3 },
             TabToAgent::Bye,
@@ -249,13 +239,7 @@ mod tests {
     }
 
     fn agent_messages() -> Vec<AgentToTab> {
-        let caps = AgentCaps {
-            mouse_keyboard: true,
-            mouse_keyboard_error: None,
-            pads: 0,
-            pads_error: Some("x".into()),
-            services: vec![ServiceSpec { id: 0, label: "ComfyUI".into(), target: "127.0.0.1:8188".into() }],
-        };
+        let caps = AgentCaps { mouse_keyboard: true, mouse_keyboard_error: None, pads: 0, pads_error: Some("x".into()) };
         vec![
             // Sample text only (the app's former name): it is part of the recorded fingerprint.
             AgentToTab::Challenge { v: 1, nonce: "n".into(), os: AgentOs::Linux, agent: "dchat-host 0.1.0".into() },

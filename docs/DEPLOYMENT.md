@@ -239,14 +239,12 @@ Any Nostr relay that forwards ephemeral events (kinds 20000–29999) works, for 
 
 Remote control needs `chalkroom-host` on the computer being controlled (Linux or Windows). Users download it from your repository's Releases page, or build it with `cargo build -p host-agent --release` (the binary is `target/release/chalkroom-host`, `chalkroom-host.exe` on Windows).
 
-It only accepts your chalkroom site. Without one built in or given, it asks at start (type the site's address; a double-click on Windows lands here). To skip the question:
-- bake it in at build time: `CHALKROOM_HOST_ORIGINS=https://chat.example.com cargo build -p host-agent --release` (the release workflow does this from a repository variable, below);
-- or give it at run time: `chalkroom-host --allow-origin https://chat.example.com` (repeatable, or `CHALKROOM_HOST_ALLOWED_ORIGINS=https://a,https://b`).
+It takes no options and asks nothing about your site: the first chalkroom site its code is typed into becomes the only one that can connect until it is closed. To make your downloads accept only your site from the start, bake it in at build time: `CHALKROOM_HOST_ORIGINS=https://chat.example.com cargo build -p host-agent --release` (the release workflow does this from a repository variable, below).
 
 The site's **🖱️ Remote control** dialog links to the download: by default the latest release of the repository that built the site (GitHub Actions), or set the repository variable `CHALKROOM_HOST_DOWNLOAD_URL` to point elsewhere.
 
 ### Publishing downloads
-1. Optional: set the repository variable `CHALKROOM_HOST_ORIGINS` (**Settings → Secrets and variables → Actions → Variables**) to your site's address, e.g. `https://chat.example.com`, so the downloads accept it without `--allow-origin`.
+1. Optional: set the repository variable `CHALKROOM_HOST_ORIGINS` (**Settings → Secrets and variables → Actions → Variables**) to your site's address, e.g. `https://chat.example.com`, so the downloads accept only that site.
 2. Push a tag: `git tag host-v0.1.0 && git push origin host-v0.1.0` (or run **chalkroom-host release** from the Actions tab with a tag).
 3. `.github/workflows/host-agent-release.yml` runs the tests on Linux and Windows, builds a static Linux binary (musl) and a Windows `.exe` with the C runtime built in, packages each with `README.txt` (and the udev rule on Linux), and creates a GitHub release with `SHA256SUMS`.
 
@@ -254,7 +252,7 @@ The Windows build is not code-signed, so SmartScreen warns on first run. To sign
 
 On a GitHub Pages site the origin is `https://<user>.github.io` for all of your repositories; the pairing code still protects the app, but a custom domain keeps it to chalkroom.
 
-On Linux, `install.sh` (shipped in the download, also in `crates/host-agent/dist/`) installs the udev rule so it can use `/dev/uinput` without root. On Windows, mouse and keyboard need nothing extra; game controllers need the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) (chalkroom-host says so at start when it's missing). To control windows of apps running as administrator, run chalkroom-host as administrator too. It listens on `127.0.0.1:7448` (`--port` to change; the same port goes in chalkroom's dialog), never on the network.
+On Linux, chalkroom-host offers its one-time setup at first start (Enter, then the password once): it installs the udev rule so it can use `/dev/uinput` without running as root. `install.sh` (shipped in the download, also in `crates/host-agent/dist/`) does the same by hand and undoes it with `--uninstall`. On Windows, mouse and keyboard need nothing extra; game controllers need the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) (chalkroom-host says so at start when it's missing). To control windows of apps running as administrator, run chalkroom-host as administrator too. It listens on `127.0.0.1:7448`, never on the network.
 
 ---
 

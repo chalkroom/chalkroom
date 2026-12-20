@@ -1,12 +1,12 @@
-//! `chalkroom-host`: run it on the computer whose screen you share, then type its code into
-//! chalkroom's "Remote control" dialog.
+//! `chalkroom-host`: run it on the computer whose screen you share (or whose services you
+//! share or use), then type its code into chalkroom. It takes no options: which site may
+//! connect is settled by where the code is typed, and everything else is chosen in the tab.
 
-use clap::Parser;
-use host_agent::config::{built_in_origins, normalize_origins, origin_from_input, AgentConfig};
+use host_agent::config::{built_in_origins, AgentConfig};
 use host_agent::engine::Engine;
+use host_agent::engine::EngineHandle;
 use host_agent::inject::mock::Recorder;
 use host_agent::inject::{platform_injector, Injector};
-use host_agent::engine::EngineHandle;
 use host_agent::{monitors, router, start, stop};
 use protocol::DEFAULT_AGENT_PORT;
 use std::io::IsTerminal;
@@ -19,55 +19,14 @@ use tracing_subscriber::EnvFilter;
 /// For the panic hook: release everything held even if chalkroom-host crashes.
 static ENGINE: OnceLock<EngineHandle> = OnceLock::new();
 
-#[derive(Parser, Debug)]
-#[command(version, about = "Let members you allow in chalkroom control this computer while you share your screen")]
-struct Args {
-    /// Local port the chalkroom tab connects to (only 127.0.0.1 is ever listened on).
-    #[arg(long, default_value_t = DEFAULT_AGENT_PORT, env = "CHALKROOM_HOST_PORT")]
-    port: u16,
+/// Held keys and buttons are released after this long without input from the controller.
+const WATCHDOG: Duration = Duration::from_millis(1500);
 
-    /// Address of a chalkroom site allowed to connect, e.g. https://chat.example.com (repeatable).
-    #[arg(long = "allow-origin", env = "CHALKROOM_HOST_ALLOWED_ORIGINS", value_delimiter = ',')]
-    allow_origins: Vec<String>,
-
-    /// Which monitor is shared, by number from --list-monitors (when it can't be detected).
-    #[arg(long)]
-    monitor: Option<u32>,
-
-    /// Print the monitors and exit.
-    #[arg(long)]
-    list_monitors: bool,
-
-    /// Release held keys and buttons after this long without input from the controller.
-    #[arg(long, default_value_t = 1500)]
-    watchdog_ms: u64,
-
-    /// Record input instead of injecting it (testing).
-    #[arg(long)]
-    mock_injector: bool,
-
-    /// With --mock-injector: print each recorded event as a JSON line.
-    #[arg(long, requires = "mock_injector")]
-    print_events: bool,
-
-    /// With --mock-injector: use this pairing code and never rotate it.
-    #[arg(long, requires = "mock_injector")]
-    test_code: Option<String>,
-
-    /// With --mock-injector: how many virtual controllers to pretend to have.
-    #[arg(long, requires = "mock_injector", default_value_t = 4)]
-    mock_pads: u8,
-
-    /// A service on this computer or network that members you allow in chalkroom may use, as
-    /// [label=]host:port, e.g. ComfyUI=127.0.0.1:8188 (repeatable, up to 4). The room sees
-    /// the label, never the address. Nothing else can be reached through chalkroom-host.
-    #[arg(long = "forward", env = "CHALKROOM_HOST_FORWARD", value_delimiter = ',')]
-    forward: Vec<String>,
-
-    /// Don't register the global stop shortcut (Ctrl+Alt+Shift+Q).
-    #[arg(long)]
-    no_hotkey: bool,
-}
+/// Development and tests only (never needed to use the app): another loopback port.
+const PORT_ENV: &str = "CHALKROOM_HOST_PORT";
+/// Tests only: this pairing code, never rotated. It also makes the app record input
+/// instead of injecting it, so a known code can never drive a real computer.
+const TEST_CODE_ENV: &str = "CHALKROOM_HOST_TEST_CODE";
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -76,69 +35,58 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_writer(std::io::stderr)
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn")))
         .init();
-    let args = Args::parse();
+    if let Some(arg) = std::env::args().nth(1) {
+        println!("chalkroom-host {}", env!("CARGO_PKG_VERSION"));
+        if !matches!(arg.as_str(), "-V" | "--version") {
+            println!("It takes no options: start it, then type the code it shows into chalkroom");
+            println!("(the mouse button while you share your screen, or the plug button). What others");
+            println!("may do with this computer is chosen there, and only there.");
+        }
+        std::process::exit(if matches!(arg.as_str(), "-V" | "--version" | "-h" | "--help") { 0 } else { 2 });
+    }
+    let test_code = std::env::var(TEST_CODE_ENV).ok().filter(|code| !code.trim().is_empty());
+    let testing = test_code.is_some();
+    #[cfg(target_os = "linux")]
+    if !testing && host_agent::setup::reopen_in_terminal() {
+        return Ok(());
+    }
     #[cfg(windows)]
     host_agent::inject::windows::use_physical_pixels();
 
-    if args.list_monitors {
-        let found = monitors::detect();
-        if found.is_empty() {
-            println!("No monitor layout available (positions map onto the whole desktop).");
-        }
-        for m in found {
-            let primary = if m.primary { ", primary" } else { "" };
-            println!("{}: {} {}x{} at {},{}{primary}", m.id, m.name, m.pixels.0, m.pixels.1, m.rect.x, m.rect.y);
-        }
-        return Ok(());
-    }
-
     let interactive = std::io::stdin().is_terminal();
-    if args.forward.len() > protocol::tunnel::MAX_SERVICES {
-        fatal(&format!("At most {} services can be forwarded.", protocol::tunnel::MAX_SERVICES), 2, interactive);
-    }
-    let mut forwards = Vec::new();
-    for (index, input) in args.forward.iter().enumerate() {
-        match host_agent::tunnel::parse_target(input, index) {
-            Ok(target) => forwards.push(target),
-            Err(why) => fatal(&format!("--forward {why}"), 2, interactive),
-        }
-    }
-    let mut origins = built_in_origins();
-    origins.extend(normalize_origins(args.allow_origins.iter().map(String::as_str)));
-    let mut origins = normalize_origins(origins.iter().map(String::as_str));
-    if origins.is_empty() {
-        if !interactive {
-            fatal("No chalkroom site is allowed to connect. Start with --allow-origin https://<your chalkroom site>.", 2, false);
-        }
-        origins.push(ask_for_site());
-    }
+    let port = match std::env::var(PORT_ENV) {
+        Ok(value) => match value.trim().parse::<u16>() {
+            Ok(port) if port > 0 => port,
+            _ => fatal(&format!("{PORT_ENV} must be a port number."), 2, interactive),
+        },
+        Err(_) => DEFAULT_AGENT_PORT,
+    };
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(err) => fatal(&format!("Cannot listen on {addr}: {err}. Is chalkroom-host already running?"), 1, interactive),
+    };
 
-    let (injector, recording): (Box<dyn Injector>, _) = if args.mock_injector {
-        let mut recorder = Recorder::new(args.mock_pads);
-        recorder.print = args.print_events;
+    println!("chalkroom-host {}", env!("CARGO_PKG_VERSION"));
+    #[cfg(target_os = "linux")]
+    if !testing {
+        host_agent::setup::offer_input_setup();
+    }
+    let (injector, recording): (Box<dyn Injector>, _) = if testing {
+        let recorder = Recorder::new(4);
         let log = recorder.log.clone();
         (Box::new(recorder), Some(log))
     } else {
         (platform_injector(), None)
     };
     // Recording (tests): no monitor layout, so positions don't depend on the test machine.
-    let monitor_source: host_agent::engine::MonitorSource =
-        if args.mock_injector { Box::new(Vec::new) } else { Box::new(monitors::detect) };
-    let engine = Engine::new(injector, monitor_source, args.monitor, Duration::from_millis(args.watchdog_ms));
-
-    let addr = SocketAddr::from(([127, 0, 0, 1], args.port));
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => listener,
-        Err(err) => fatal(
-            &format!("Cannot listen on {addr}: {err}. Is chalkroom-host already running? (--port picks another port)"),
-            1,
-            interactive,
-        ),
-    };
+    let monitor_source: host_agent::engine::MonitorSource = if testing { Box::new(Vec::new) } else { Box::new(monitors::detect) };
+    let engine = Engine::new(injector, monitor_source, None, WATCHDOG);
 
     let (status_tx, mut status_rx) = mpsc::unbounded_channel::<String>();
-    let cfg = AgentConfig { port: args.port, allowed_origins: origins.clone(), test_api: args.mock_injector, forwards: forwards.clone(), ..AgentConfig::default() };
-    let agent = start(cfg, engine, args.test_code.clone(), recording, status_tx);
+    let origins = built_in_origins();
+    let cfg = AgentConfig { port, allowed_origins: origins.clone(), test_api: testing, ..AgentConfig::default() };
+    let agent = start(cfg, engine, test_code, recording, status_tx);
     let _ = ENGINE.set(agent.engine.clone());
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -149,26 +97,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     let caps = agent.state.caps.clone();
 
-    println!("chalkroom-host {} · ws://{addr} · allowed: {}", env!("CARGO_PKG_VERSION"), origins.join(", "));
     match &caps.mouse_keyboard_error {
         None => println!("Mouse and keyboard: ready"),
         Some(err) => println!("Mouse and keyboard: unavailable: {err}"),
     }
     #[cfg(windows)]
-    if !args.mock_injector && !host_agent::inject::windows::is_elevated() {
+    if !testing && !host_agent::inject::windows::is_elevated() {
         println!("Note: windows of apps running as administrator can't be controlled unless chalkroom-host runs as administrator too.");
     }
     match &caps.pads_error {
         None => println!("Controllers: up to {}", caps.pads),
         Some(err) => println!("Controllers: unavailable: {err}"),
     }
-    for target in &forwards {
-        println!("Can forward: {} ({}), only to members you allow in chalkroom", target.label, target.addr);
-    }
-    if !forwards.is_empty() {
-        println!("Whoever you allow can do whatever that service allows. Nothing is shared until you share it in the room.");
-    }
-    let shortcut = if args.no_hotkey {
+    let shortcut = if testing {
         Err("turned off".to_string())
     } else {
         let state = agent.state.clone();
@@ -183,9 +124,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     ways.push("Ctrl+C".to_string());
     ways.push("Stop in chalkroom".to_string());
-    println!("Stop remote control: {}", ways.join(", "));
+    println!("Stop everything: {}", ways.join(", "));
     if let Err(why) = shortcut {
         println!("({} shortcut: {why})", stop::STOP_SHORTCUT);
+    }
+    if origins.is_empty() {
+        println!("Open chalkroom in a browser on this computer and type this code there (the mouse button");
+        println!("while you share your screen, or the plug button). The site you type it into becomes the");
+        println!("only one that can connect. Others in the room can do nothing here until you allow it there.");
+    } else {
+        println!("Type this code into chalkroom at {} (the mouse button while you share your", origins.join(", "));
+        println!("screen, or the plug button). Others in the room can do nothing here until you allow it there.");
+    }
+    if port != DEFAULT_AGENT_PORT {
+        println!("Port: {port} (type it next to the code)");
     }
     if let Some(code) = agent.state.pairing_code() {
         println!("Pairing code: {code}");
@@ -219,35 +171,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// No site was built in or given: ask (double-clicking on Windows lands here). Only the
-/// site's origin is kept; nothing typed is stored, and if someone pastes a whole room link
-/// anyway, its path and key are dropped and never printed.
-fn ask_for_site() -> String {
-    println!("Which chalkroom site may connect to this computer? Type its address, for example");
-    println!("https://chat.example.com, then press Enter. Only that site will be able to use chalkroom-host.");
-    loop {
-        print!("> ");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-        let mut line = String::new();
-        match std::io::stdin().read_line(&mut line) {
-            Ok(0) | Err(_) => std::process::exit(2),
-            Ok(_) => {}
-        }
-        match origin_from_input(&line) {
-            Some(origin) => {
-                println!("Only {origin} may connect.");
-                return origin;
-            }
-            None => println!("That doesn't look like a web address (for example https://chat.example.com). Try again:"),
-        }
-    }
-}
-
-/// Print why chalkroom-host can't run and exit. On Windows a double-clicked console window
+/// Print why chalkroom-host can't run and exit. A window opened just for it (a double-click)
 /// would close at once, so it waits for Enter first.
 fn fatal(message: &str, code: i32, interactive: bool) -> ! {
     eprintln!("{message}");
-    if cfg!(windows) && interactive {
+    let own_window = cfg!(windows) || std::env::var_os("CHALKROOM_HOST_IN_WINDOW").is_some();
+    if own_window && interactive {
         eprintln!("Press Enter to close.");
         let _ = std::io::stdin().read_line(&mut String::new());
     }

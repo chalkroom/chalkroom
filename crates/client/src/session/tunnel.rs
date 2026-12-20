@@ -1,7 +1,8 @@
 //! Forwarded services (`protocol::tunnel`): a member lets others use a TCP service from
 //! their computer or network through the paired `chalkroom-host` apps.
 //!
-//! Sharer side: only what the app was started with can be shared; `ServiceBoard` decides
+//! Sharer side: only what the person listed in this tab (`LocalService`) can be shared, and
+//! only this tab tells the app an address; `ServiceBoard` decides
 //! who is in (nobody without a click, unless the service is open to the room); each allowed
 //! member gets its own chan to the app, and a `StreamSet` drops frames for connections
 //! that were never opened. Viewer side: a request, then a chan on which the local app
@@ -11,16 +12,18 @@
 
 use super::RoomSession;
 use crate::agent::AgentEvent;
-use crate::state::{MyServiceUi, ServiceAccess, ServiceOfferUi, ServicePromptUi, ServicesUi};
+use crate::state::{LocalService, MyServiceUi, ServiceAccess, ServiceOfferUi, ServicePromptUi, ServicesUi};
 use leptos::prelude::{Set, Update};
 use protocol::tunnel::{open_frame, seal_frame, Ask, Chans, Frame, FrameKind, ServiceBoard, ServiceEnd, ServiceInfo, StreamSet};
-use protocol::{RoomBody, RoomEnvelope, ServiceSpec, TabToAgent};
+use protocol::{RoomBody, RoomEnvelope, TabToAgent};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Tunnel {
     // Sharer side.
+    /// What this tab may share: the person's own list (`set_local_services`).
+    local: RefCell<Vec<LocalService>>,
     board: RefCell<ServiceBoard>,
     status_seq: Cell<u64>,
     /// The app's chan for each allowed `(member, service)`.
@@ -51,8 +54,24 @@ fn listen_chan(n: u32) -> u32 {
 }
 
 impl RoomSession {
-    fn app_services(&self) -> Vec<ServiceSpec> {
-        self.agent().and_then(|a| a.caps()).map(|caps| caps.services).unwrap_or_default()
+    /// What can be shared right now: the person's list, while the app is paired.
+    fn app_services(&self) -> Vec<LocalService> {
+        if self.agent().is_some() {
+            self.inner.tunnel.local.borrow().clone()
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The person changed their list (🔌 panel). A service taken off it is no longer shared.
+    pub fn set_local_services(&self, list: Vec<LocalService>) {
+        let tunnel = &self.inner.tunnel;
+        let gone: Vec<u8> = tunnel.board.borrow().status().iter().map(|s| s.id).filter(|id| list.iter().all(|s| s.id != *id)).collect();
+        *tunnel.local.borrow_mut() = list;
+        for id in gone {
+            self.stop_service(id);
+        }
+        self.refresh_services_ui();
     }
 
     /// An event of the app link that belongs to forwarding.
@@ -215,8 +234,12 @@ impl RoomSession {
         let Some(agent) = self.agent() else {
             return;
         };
+        // The address comes from our own list only: a member names a service by its id.
+        let Some(target) = tunnel.local.borrow().iter().find(|s| s.id == id).map(|s| s.target.clone()) else {
+            return;
+        };
         let (chan, _) = tunnel.forwards.borrow_mut().open(member, id);
-        agent.send(&TabToAgent::Forward { chan: forward_chan(chan), service: id });
+        agent.send(&TabToAgent::Forward { chan: forward_chan(chan), target });
         tunnel.gates.borrow_mut().insert((member.to_string(), id), StreamSet::default());
         self.send_direct(member, RoomBody::ServiceGrant { to: member.to_string(), service: id, allowed: true, reason: None });
     }
