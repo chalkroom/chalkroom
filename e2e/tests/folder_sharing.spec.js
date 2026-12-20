@@ -44,6 +44,7 @@ async function shareFolder(page, dir, caption) {
   if (caption) await page.locator('footer.input-bar input').fill(caption);
   await page.locator('footer.input-bar .send-btn').click();
   await expect(page.locator('.folder-chip')).toHaveCount(0);
+  await expect(page.locator('.staged-hint')).toHaveCount(0);
 }
 
 const entryNames = (page) => page.locator('.folder-browser .folder-entry').evaluateAll((rows) => rows.map((row) => row.dataset.name));
@@ -64,8 +65,13 @@ test('a shared folder is one card; members browse it and pull single files, byte
   await ana.page.setInputFiles('#folder-input-hidden', dir);
   await expect(ana.page.locator('.folder-chip')).toContainText('Trip');
   await expect(ana.page.locator('.folder-chip')).toContainText('4 files');
+  // And says it isn't sent yet, with Send marked as the next step.
+  await expect(ana.page.locator('.staged-hint')).toBeVisible();
+  await expect(ana.page.locator('footer.input-bar .send-btn')).toHaveClass(/attention/);
   await ana.page.locator('.folder-chip .btn-remove-attachment').click();
   await expect(ana.page.locator('.folder-chip')).toHaveCount(0);
+  await expect(ana.page.locator('.staged-hint')).toHaveCount(0);
+  await expect(ana.page.locator('footer.input-bar .send-btn')).not.toHaveClass(/attention/);
   await expect(bo.page.locator('.folder-card')).toHaveCount(0);
 
   await shareFolder(ana.page, dir, 'Holiday files');

@@ -2480,6 +2480,10 @@ fn App() -> impl IntoView {
                     />
                 </div>
             })}
+            // Staged is not sent: say so, since a chip can look like a card that was shared.
+            {move || (staged.with(|s| !s.is_empty()) || staged_folders.with(|s| !s.is_empty())).then(|| view! {
+                <div class="staged-hint" role="status">{move || t(lang.get(), "staged_hint")}</div>
+            })}
 
             <input
                 type="file"
@@ -2615,6 +2619,7 @@ fn App() -> impl IntoView {
                 <button
                     class="btn btn-primary send-btn"
                     class:is-hidden=move || show_mic() || rec_mode.get() != RecMode::Idle
+                    class:attention=move || staged.with(|s| !s.is_empty()) || staged_folders.with(|s| !s.is_empty())
                     disabled=move || !can_post() || staged.with(|s| s.iter().any(|f| f.preparing))
                         || (input_text.get().trim().is_empty() && staged.with(|s| s.is_empty()) && staged_folders.with(|s| s.is_empty()))
                     on:click=move |_| send_message()

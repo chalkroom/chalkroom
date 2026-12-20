@@ -2327,6 +2327,32 @@ select.lobby-input {
   overflow-y: auto;
 }
 
+.staged-hint {
+  width: 100%;
+  flex-shrink: 0;
+  padding: 6px 14px;
+  font-size: 0.82rem;
+  color: var(--on-accent);
+  background-color: var(--accent);
+}
+
+.send-btn.attention:not(:disabled) {
+  animation: send-attention 1.4s ease-in-out infinite;
+}
+
+@keyframes send-attention {
+  50% {
+    box-shadow: 0 0 0 5px rgba(143, 214, 171, 0.35);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .send-btn.attention:not(:disabled) {
+    animation: none;
+    box-shadow: 0 0 0 3px rgba(143, 214, 171, 0.35);
+  }
+}
+
 .attachment-chips .attachment-chip + .attachment-chip {
   border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
