@@ -2422,7 +2422,7 @@ fn App() -> impl IntoView {
                     <ul class="members-list">
                         <For
                             each=move || members.get()
-                            key=|m| (m.pubkey.clone(), m.name.clone(), m.is_admin, m.link.clone())
+                            key=|m| (m.pubkey.clone(), m.name.clone(), m.is_admin, m.link.clone(), m.relayed)
                             children=move |m| member_row(lang, m, am_admin, kick_member, make_admin_member, dm_unread, open_dm, control, move |pk: String| with_session(&|s| s.revoke_control(&pk)))
                         />
                     </ul>
@@ -4346,8 +4346,11 @@ fn member_row(
     };
     let link = member.link.clone();
     let is_via = matches!(member.link, LinkUi::Via(_));
+    // A link that runs through a TURN relay server is still our own link to the member.
+    let relayed = member.relayed;
+    let dot = if relayed { "link-relayed" } else { dot };
     view! {
-        <li class="member-row" data-pubkey=member.pubkey.clone() data-link=kind>
+        <li class="member-row" data-pubkey=member.pubkey.clone() data-link=kind data-route=if relayed { "relayed" } else { "" }>
             <span class=format!("member-dot {dot}")></span>
             <span class="member-name" dir="auto">{member.name}</span>
             <span class="member-tag">{format!("· {}", member.tag)}</span>
@@ -4362,10 +4365,19 @@ fn member_row(
             })}
             <span
                 class="member-link"
-                title=move || if is_via { t(lang.get(), "link_via_title") } else { "" }
+                title=move || {
+                    if is_via {
+                        t(lang.get(), "link_via_title")
+                    } else if relayed {
+                        t(lang.get(), "link_relayed_title")
+                    } else {
+                        ""
+                    }
+                }
             >
                 {move || match &link {
                     LinkUi::Me => t(lang.get(), "you_suffix").to_string(),
+                    LinkUi::Direct if relayed => t(lang.get(), "link_relayed").to_string(),
                     LinkUi::Direct => t(lang.get(), "link_direct").to_string(),
                     LinkUi::Via(name) => t_replace_1(lang.get(), "link_via", "{name}", name),
                     LinkUi::Connecting => t(lang.get(), "link_connecting").to_string(),

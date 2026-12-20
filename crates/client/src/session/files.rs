@@ -484,6 +484,11 @@ impl RoomSession {
         });
     }
 
+    /// Whether a download is being fed by `peer`.
+    pub(super) fn downloading_from(&self, peer: &str) -> bool {
+        self.inner.files.downloads.borrow().values().any(|d| d.schedule.sources().iter().any(|s| s == peer))
+    }
+
     /// Whether an upload to `peer` is running.
     pub(super) fn uploading_to(&self, peer: &str) -> bool {
         self.inner.files.active_transfers.borrow().keys().any(|(_, p)| p == peer)

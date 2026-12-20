@@ -79,6 +79,8 @@ pub struct MemberUi {
     pub tag: String,
     pub is_admin: bool,
     pub link: LinkUi,
+    /// Our open link to this member runs through a TURN relay server (see `protocol::route`).
+    pub relayed: bool,
 }
 
 /// The room's link graph for the mesh map: which pairs of members report a direct link to

@@ -4,9 +4,11 @@
 use protocol::ice_privacy::{scrub_sdp, AddressGate, RELEASE_WITHOUT_PUBLIC_MS};
 use protocol::tunnel::TUNNEL_LABEL;
 use protocol::relay_voice::VOICE_LABEL;
+use protocol::route::{route_of, selected_pair, PairStat, Route};
 use protocol::{IceCandidateData, InputLane, SignalPayload, INPUT_EVENTS_LABEL, INPUT_STATE_LABEL};
 use futures::channel::oneshot;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -95,6 +97,9 @@ pub struct PeerLink {
     pending_ice: RefCell<Vec<IceCandidateData>>,
     /// Our candidates and descriptions on their way to `remote` (local addresses kept back).
     gate: Rc<Gate>,
+    /// Whether the candidate pair in use runs through a TURN relay, as last measured
+    /// (`protocol::route`); `None` until the session measured it.
+    route: Cell<Option<Route>>,
     closed: Rc<Cell<bool>>,
     signal_out: SignalOut,
     on_event: LinkEventHandler,
@@ -145,6 +150,7 @@ impl PeerLink {
             voice: Rc::new(RefCell::new(None)),
             pending_ice: RefCell::new(Vec::new()),
             gate,
+            route: Cell::new(None),
             closed: Rc::new(Cell::new(false)),
             signal_out,
             on_event: on_event.clone(),
@@ -348,6 +354,82 @@ impl PeerLink {
     /// `getStats()` of the whole connection.
     pub fn stats(&self) -> js_sys::Promise {
         self.pc.get_stats()
+    }
+
+    /// The route last measured for this link.
+    pub fn route(&self) -> Option<Route> {
+        self.route.get()
+    }
+
+    /// Record the measured route; returns whether it changed.
+    pub fn set_route(&self, route: Route) -> bool {
+        self.route.replace(Some(route)) != Some(route)
+    }
+
+    /// Whether the candidate pair in use has a TURN relay on either side, read from
+    /// `getStats()`. Only candidate types are looked at, never addresses.
+    pub async fn measure_route(&self) -> Option<Route> {
+        if self.closed.get() {
+            return None;
+        }
+        let report = JsFuture::from(self.pc.get_stats()).await.ok()?;
+        let values = js_sys::Reflect::get(&report, &"values".into()).ok()?.dyn_into::<js_sys::Function>().ok()?;
+        let entries = js_sys::Array::from(&values.call0(&report).ok()?);
+        let text = |entry: &JsValue, key: &str| js_sys::Reflect::get(entry, &key.into()).ok().and_then(|v| v.as_string());
+        let flag = |entry: &JsValue, key: &str| js_sys::Reflect::get(entry, &key.into()).ok().and_then(|v| v.as_bool()).unwrap_or(false);
+        let mut transport_selected = None;
+        let mut pairs = Vec::new();
+        let mut types: HashMap<String, String> = HashMap::new();
+        for entry in entries.iter() {
+            match text(&entry, "type").as_deref() {
+                Some("transport") => transport_selected = text(&entry, "selectedCandidatePairId").or(transport_selected),
+                Some("candidate-pair") => {
+                    if let (Some(id), Some(local_id), Some(remote_id)) =
+                        (text(&entry, "id"), text(&entry, "localCandidateId"), text(&entry, "remoteCandidateId"))
+                    {
+                        pairs.push(PairStat {
+                            id,
+                            local_id,
+                            remote_id,
+                            selected: flag(&entry, "selected"),
+                            nominated: flag(&entry, "nominated"),
+                            succeeded: text(&entry, "state").as_deref() == Some("succeeded"),
+                        });
+                    }
+                }
+                Some("local-candidate") | Some("remote-candidate") => {
+                    if let (Some(id), Some(kind)) = (text(&entry, "id"), text(&entry, "candidateType")) {
+                        types.insert(id, kind);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let pair = selected_pair(transport_selected.as_deref(), &pairs)?;
+        Some(route_of(types.get(&pair.local_id)?, types.get(&pair.remote_id)?))
+    }
+
+    /// Look for a better route: gather candidates again and negotiate them over the link
+    /// (the usual offer). The route in use keeps carrying everything until a new one is
+    /// checked. Returns whether a restart was started.
+    pub fn restart_ice(&self) -> bool {
+        if self.closed.get() || self.making_offer.get() || self.pc.signaling_state() != RtcSignalingState::Stable {
+            return false;
+        }
+        js_sys::Reflect::get(&self.pc, &"restartIce".into())
+            .ok()
+            .and_then(|f| f.dyn_into::<js_sys::Function>().ok())
+            .is_some_and(|f| f.call0(&self.pc).is_ok())
+    }
+
+    /// Test hook: let this connection use every kind of route from its next ICE restart on.
+    #[cfg(feature = "e2e-hooks")]
+    pub fn allow_direct_routes(&self) {
+        let config = js_sys::Object::assign(&js_sys::Object::new(), &self.pc.get_configuration());
+        let _ = js_sys::Reflect::set(&config, &"iceTransportPolicy".into(), &"all".into());
+        if let Ok(set) = js_sys::Reflect::get(&self.pc, &"setConfiguration".into()).and_then(|f| f.dyn_into::<js_sys::Function>()) {
+            let _ = set.call1(&self.pc, &config);
+        }
     }
 
     pub fn close(&self) {

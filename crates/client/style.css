@@ -1116,6 +1116,8 @@ select.lobby-input {
 .link-me,
 .link-direct { background-color: #8fd6ab; }
 .link-via { background: linear-gradient(90deg, #8fd6ab 50%, #f59e0b 50%); }
+/* Our own link, but through a TURN relay server: a ring instead of a filled dot. */
+.link-relayed { background-color: transparent; box-shadow: inset 0 0 0 2px var(--accent-cyan); }
 .link-connecting { background-color: #f59e0b; animation: pulse 1.5s infinite; }
 .link-away { background-color: var(--text-muted); }
 
@@ -3031,6 +3033,7 @@ button.folder-entry-open {
 .mesh-svg { display: block; width: 100%; height: auto; max-height: 56vh; }
 .mesh-edge { stroke: #7d8a80; stroke-width: 1.2; opacity: 0.55; transition: opacity 0.15s, stroke 0.15s; }
 .mesh-edge-mine { stroke: #8fd6ab; opacity: 0.8; }
+.mesh-edge-relayed { stroke: var(--accent-cyan); stroke-dasharray: 5 4; }
 .mesh-edge-lit { stroke: #facc15; stroke-width: 2.2; opacity: 1; }
 .mesh-edge-dim { opacity: 0.12; }
 .mesh-member { cursor: pointer; }

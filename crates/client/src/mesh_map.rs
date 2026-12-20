@@ -116,18 +116,21 @@ pub fn modal(
             .filter_map(|(a, b)| {
                 let ((x1, y1), (x2, y2)) = (spot(a)?, spot(b)?);
                 let mine = me.as_ref().is_some_and(|me| a == me || b == me);
+                // Our own link to a member, when it runs through a relay server.
+                let relayed = mine && list.iter().any(|m| m.relayed && (m.pubkey == *a || m.pubkey == *b));
                 let (a, b) = (a.clone(), b.clone());
                 let class = move || {
                     let lit = selected.with(|s| s.as_ref().is_some_and(|s| *s == a || *s == b));
                     let dim = selected.with(|s| s.is_some()) && !lit;
                     format!(
-                        "mesh-edge{}{}{}",
+                        "mesh-edge{}{}{}{}",
                         if mine { " mesh-edge-mine" } else { "" },
+                        if relayed { " mesh-edge-relayed" } else { "" },
                         if lit { " mesh-edge-lit" } else { "" },
                         if dim { " mesh-edge-dim" } else { "" }
                     )
                 };
-                Some(view! { <line class=class data-mine=mine.to_string() x1=x1 y1=y1 x2=x2 y2=y2 /> })
+                Some(view! { <line class=class data-mine=mine.to_string() data-relayed=relayed.to_string() x1=x1 y1=y1 x2=x2 y2=y2 /> })
             })
             .collect_view();
         let nodes = list
@@ -186,6 +189,7 @@ pub fn modal(
             let links = mesh.with(|mesh| mesh.edges.iter().filter(|(a, b)| *a == pubkey || *b == pubkey).count());
             let state = match &member.link {
                 LinkUi::Via(name) => t(lang.get(), link_key(&member.link)).replace("{name}", name),
+                LinkUi::Direct if member.relayed => t(lang.get(), "mesh_state_relayed").to_string(),
                 other => t(lang.get(), link_key(other)).to_string(),
             };
             Some(format!("{} · {} — {state} · {}", member.name, member.tag, t(lang.get(), "mesh_links_count").replace("{n}", &links.to_string())))
@@ -224,6 +228,7 @@ pub fn modal(
                     {legend("mesh-via", "mesh_legend_via")}
                     {legend("mesh-connecting", "mesh_legend_connecting")}
                     {legend("mesh-away", "mesh_legend_away")}
+                    <span class="mesh-legend-item">{move || format!("┄ {}", t(lang.get(), "mesh_legend_relayed"))}</span>
                     <span class="mesh-legend-item">{move || format!("🔑 {}", t(lang.get(), "mesh_legend_admin"))}</span>
                     <span class="mesh-legend-item">{move || format!("⚡ {}", t(lang.get(), "mesh_legend_introducer"))}</span>
                     <span class="mesh-legend-item">{move || format!("🎤 {}", t(lang.get(), "mesh_legend_voice"))}</span>

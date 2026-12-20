@@ -19,6 +19,7 @@ pub mod relay_role;
 pub mod relay_voice;
 pub mod relays;
 pub mod room;
+pub mod route;
 pub mod routing;
 pub mod succession;
 pub mod transfer;

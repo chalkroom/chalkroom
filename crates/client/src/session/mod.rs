@@ -16,6 +16,7 @@ mod lounge;
 mod quality;
 mod relay_voice;
 mod relays;
+mod route;
 mod routing;
 mod succession;
 mod sync;
@@ -159,6 +160,14 @@ struct Inner {
     rtc_config: RtcConfiguration,
     /// This member hides its own IP address (TURN only), in a room that doesn't hide everyone's.
     hide_mine: bool,
+    /// Our connections use TURN only (the room hides addresses, or this member does): a
+    /// relayed link is then what was asked for, and is never retried for a direct route.
+    relay_only: Cell<bool>,
+    /// When the links' routes are measured next, the retry schedule of each relayed link
+    /// (by link id), and the first wait of a new schedule (`session/route.rs`).
+    route_probe_at: Cell<f64>,
+    route_retries: RefCell<HashMap<u64, protocol::route::DirectRetry>>,
+    route_first_retry_ms: Cell<f64>,
     signals: SessionSignals,
     /// The room's relay topic and relays; the pool is opened only while we need it.
     topic: String,
@@ -329,6 +338,10 @@ impl RoomSession {
                 key,
                 rtc_config,
                 hide_mine,
+                relay_only: Cell::new(ice_plan.relay_only),
+                route_probe_at: Cell::new(0.0),
+                route_retries: RefCell::new(HashMap::new()),
+                route_first_retry_ms: Cell::new(protocol::route::FIRST_RETRY_MS),
                 params,
                 room_id: room_id.clone(),
                 identity: identity.clone(),
@@ -1125,6 +1138,8 @@ impl RoomSession {
                     name: m.name.clone(),
                     tag: pubkey_tag(&m.pubkey),
                     is_admin: m.is_admin,
+                    relayed: link == LinkUi::Direct
+                        && links.get(&m.pubkey).is_some_and(|l| l.route() == Some(protocol::route::Route::Relayed)),
                     link,
                 }
             })
@@ -1389,6 +1404,7 @@ impl RoomSession {
             s.zip_tick();
             s.downloads_tick();
             s.relay_voice_tick();
+            s.route_tick();
         }) as Box<dyn FnMut()>);
         if let Some(w) = window() {
             if let Ok(h) = w.set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), TICK_MS) {
@@ -1450,6 +1466,7 @@ impl RoomSession {
         self.inner.last_alive.set(now);
         self.inner.fast_beacon_until.set(now + FAST_BEACON_FOR_MS);
         self.inner.retry_after.borrow_mut().clear();
+        self.reset_route_retries();
         if let Some(pool) = self.pool() {
             pool.wake();
         }
@@ -1627,6 +1644,23 @@ impl RoomSession {
         let requests = Closure::wrap(Box::new(move || s.inner.files.requests_sent.get()) as Box<dyn Fn() -> u32>);
         let _ = js_sys::Reflect::set(&hooks, &"fileRequestsSent".into(), requests.as_ref());
         requests.forget();
+
+        // Each link's route (direct or through a relay server) and the tries for a direct one.
+        let s = self.clone();
+        let route_state = Closure::wrap(Box::new(move || s.route_state()) as Box<dyn Fn() -> JsValue>);
+        let _ = js_sys::Reflect::set(&hooks, &"routeState".into(), route_state.as_ref());
+        route_state.forget();
+        let s = self.clone();
+        let route_retry = Closure::wrap(Box::new(move |ms: f64| {
+            s.inner.route_first_retry_ms.set(ms);
+            s.reset_route_retries();
+        }) as Box<dyn Fn(f64)>);
+        let _ = js_sys::Reflect::set(&hooks, &"routeRetryMs".into(), route_retry.as_ref());
+        route_retry.forget();
+        let s = self.clone();
+        let allow_direct = Closure::wrap(Box::new(move || s.allow_direct_routes()) as Box<dyn Fn()>);
+        let _ = js_sys::Reflect::set(&hooks, &"allowDirectRoutes".into(), allow_direct.as_ref());
+        allow_direct.forget();
 
         // Voice through a mutual member: packets sent, passed on, received and played.
         let s = self.clone();
