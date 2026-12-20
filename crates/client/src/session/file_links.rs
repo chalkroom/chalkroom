@@ -308,7 +308,7 @@ impl RoomSession {
         false
     }
 
-    /// `window.__dchat` probes for file links (see `install_e2e_hooks`).
+    /// `window.__chalkroom` probes for file links (see `install_e2e_hooks`).
     #[cfg(feature = "e2e-hooks")]
     pub(super) fn install_file_link_hooks(&self, hooks: &js_sys::Object) {
         use wasm_bindgen::closure::Closure;

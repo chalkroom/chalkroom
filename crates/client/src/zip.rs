@@ -297,8 +297,8 @@ mod tests {
         assert_eq!(found.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["docs/", "docs/a.txt", "docs/sub/ünï.bin", "docs/empty"]);
         assert_eq!(found[1].1, b"hello");
         assert_eq!(found[2].1.len(), 70_000);
-        // For a check with other tools: DCHAT_ZIP_OUT=/path cargo test -p client zip
-        if let Ok(path) = std::env::var("DCHAT_ZIP_OUT") {
+        // For a check with other tools: CHALKROOM_ZIP_OUT=/path cargo test -p client zip
+        if let Ok(path) = std::env::var("CHALKROOM_ZIP_OUT") {
             std::fs::write(path, &out).unwrap();
         }
     }

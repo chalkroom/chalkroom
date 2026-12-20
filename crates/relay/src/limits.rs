@@ -1,13 +1,13 @@
-//! Relay policy: what dchat-relay accepts. Pure and unit-tested.
+//! Relay policy: what chalkroom-relay accepts. Pure and unit-tested.
 
 use protocol::{verify_event, NostrEvent, KIND_EPHEMERAL_SIGNAL};
 use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
-    /// Event kinds accepted; dchat only publishes ephemeral signaling (kind 20001).
+    /// Event kinds accepted; chalkroom only publishes ephemeral signaling (kind 20001).
     pub allowed_kinds: Vec<u64>,
-    /// Largest WebSocket message accepted (SDP offers are the largest dchat events).
+    /// Largest WebSocket message accepted (SDP offers are the largest chalkroom events).
     pub max_message_bytes: usize,
     pub max_subscriptions: usize,
     pub max_filters_per_req: usize,
@@ -43,7 +43,7 @@ impl Default for RelayConfig {
             events_per_sec: 30,
             allowed_origins: Vec::new(),
             trust_proxy: false,
-            name: "dchat-relay".into(),
+            name: "chalkroom-relay".into(),
         }
     }
 }
@@ -70,7 +70,7 @@ pub enum Rejection {
 impl Rejection {
     pub fn reason(&self) -> &'static str {
         match self {
-            Rejection::Kind => "blocked: this relay only carries dchat signaling",
+            Rejection::Kind => "blocked: this relay only carries chalkroom signaling",
             Rejection::NotEphemeral => "blocked: only ephemeral events are relayed",
             Rejection::NoTopic => "invalid: missing d tag",
             Rejection::Stale => "invalid: created_at is too old",
@@ -154,7 +154,7 @@ mod tests {
     }
 
     #[test]
-    fn test_accepts_fresh_signed_dchat_event() {
+    fn test_accepts_fresh_signed_chalkroom_event() {
         assert_eq!(check_event(&event(20001, NOW, topic()), NOW, &RelayConfig::default()), Ok(()));
     }
 

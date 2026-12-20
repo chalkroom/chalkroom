@@ -7,7 +7,7 @@ test.describe.configure({ timeout: 120000 });
 const IPHONE_UA =
   'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-// iOS as dchat meets it: no save picker, and a share sheet for files. The stub records what
+// iOS as chalkroom meets it: no save picker, and a share sheet for files. The stub records what
 // was shared; `__shareMode = 'abort'` closes the sheet, `__canShareFiles = false` has none.
 const IOS = `
   delete window.showSaveFilePicker;

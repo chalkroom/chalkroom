@@ -19,11 +19,11 @@ import {
 test.describe.configure({ timeout: 150000 });
 
 const notice = (page, text) => page.locator('.system-notice', { hasText: text });
-const selfKey = (page) => page.evaluate(() => window.__dchat.selfPubkey());
-const keyState = (page) => page.evaluate(() => window.__dchat.adminKeyState());
-const freeze = (member) => member.page.evaluate(() => window.__dchat.simulateFreeze());
-const resume = (member, pausedMs = 60000) => member.page.evaluate((ms) => window.__dchat.simulateResume(ms), pausedMs);
-const grace = (member, ms) => member.page.evaluate((v) => window.__dchat.awayGraceMs(v), ms);
+const selfKey = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
+const keyState = (page) => page.evaluate(() => window.__chalkroom.adminKeyState());
+const freeze = (member) => member.page.evaluate(() => window.__chalkroom.simulateFreeze());
+const resume = (member, pausedMs = 60000) => member.page.evaluate((ms) => window.__chalkroom.simulateResume(ms), pausedMs);
+const grace = (member, ms) => member.page.evaluate((v) => window.__chalkroom.awayGraceMs(v), ms);
 
 /** Members join one at a time, so the creator sees them in this order (their seniority). */
 async function room(browser, names) {
@@ -126,7 +126,7 @@ for (const who of ['sender', 'downloader']) {
       if (at) resumedFrom.push(Number(at[1]));
     });
     const content = patterned(48);
-    await ana.page.evaluate(() => window.__dchat.throttleUploads(120));
+    await ana.page.evaluate(() => window.__chalkroom.throttleUploads(120));
     await shareBinary(ana.page, 'movie.bin', content);
     await expect(bo.page.locator('.file-card .file-download-btn')).toBeVisible({ timeout: 10000 });
     const download = startDownload(bo.page);
@@ -146,7 +146,7 @@ for (const who of ['sender', 'downloader']) {
     expect(resumedFrom.length).toBeGreaterThan(0);
     expect(resumedFrom[0]).toBeGreaterThan(0);
     // One request from the card; the resume is not a new download.
-    expect(await bo.page.evaluate(() => window.__dchat.fileRequestsSent())).toBe(1);
+    expect(await bo.page.evaluate(() => window.__chalkroom.fileRequestsSent())).toBe(1);
 
     for (const m of [ana, bo]) await m.context.close();
   });

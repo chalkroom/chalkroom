@@ -25,7 +25,7 @@ const kinds = (events) => events.map((e) => e.signal.payload.signal.kind);
 
 /** A linked member sent nothing to the relays; an introducer at most its safety beacon. */
 async function expectQuiet(member, sent) {
-  if ((await member.page.evaluate(() => window.__dchat.relayState())).introducer) {
+  if ((await member.page.evaluate(() => window.__chalkroom.relayState())).introducer) {
     expect(sent.filter((k) => k !== 'Presence')).toEqual([]);
     expect(sent.length).toBeLessThanOrEqual(1);
   } else {
@@ -42,7 +42,7 @@ test('linked members stay quiet on the relays, and every event has the same size
   expect(kinds(published)).toContain('Sealed');
   // Beacons, handshakes and ICE all look alike to the relays.
   expect(new Set(published.map((e) => e.content.length)).size).toBe(1);
-  const sizes = await bo.page.evaluate(() => window.__dchat.relayFrameSizes());
+  const sizes = await bo.page.evaluate(() => window.__chalkroom.relayFrameSizes());
   for (const size of Object.values(sizes)) expect(size).toBeLessThanOrEqual(2048);
 
   // Once linked, the members who aren't introducers say nothing; an introducer at most its
@@ -63,7 +63,7 @@ test('a member back from a pause with live links stays off the relays', async ({
 
   // The ticker missed a minute, but nothing died: the link checks are answered. (An
   // introducer's safety beacon may still fall in this window.)
-  await bo.page.evaluate(() => window.__dchat.simulateResume(60000));
+  await bo.page.evaluate(() => window.__chalkroom.simulateResume(60000));
   await bo.page.waitForTimeout(8000);
   await expectQuiet(bo, kinds(published.slice(settled)));
   await expectDirectMesh(bo.page, ['Ana', 'Bo', 'Cy'], 'Bo');

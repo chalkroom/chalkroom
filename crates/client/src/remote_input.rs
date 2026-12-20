@@ -250,7 +250,7 @@ impl InputCapture {
                 let Some(key) = ev.dyn_ref::<KeyboardEvent>() else {
                     return;
                 };
-                // Keys go to the controlled computer, not to dchat's own shortcuts.
+                // Keys go to the controlled computer, not to chalkroom's own shortcuts.
                 ev.prevent_default();
                 ev.stop_propagation();
                 if down && is_release_chord(key.ctrl_key(), key.alt_key(), key.shift_key(), &key.code()) {

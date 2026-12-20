@@ -7,8 +7,8 @@ Built since this list was written, so not listed below: waiting room (Phase 21),
 ## Closing known limits
 
 - **Video through a mutual member**: voice already goes through a member both can reach (Phase 30); camera and screen would cost that member megabits per pair, so they would need the forwarder's consent and a low-bitrate preset.
-- **UDP in dchat-host**: forward UDP ports alongside TCP.
-- **Virtual LAN ("LAN party")**: dchat-host creates a virtual network interface and the mesh acts as a switch (Hamachi without a server).
+- **UDP in chalkroom-host**: forward UDP ports alongside TCP.
+- **Virtual LAN ("LAN party")**: chalkroom-host creates a virtual network interface and the mesh acts as a switch (Hamachi without a server).
 
 ## Privacy and security
 
@@ -38,6 +38,6 @@ Built since this list was written, so not listed below: waiting room (Phase 21),
 
 ## Beyond the browser
 
-- **`dchat-cli`**: a text-and-files native member built on the `protocol` crate, e.g. `tar c . | dchat send <link>`, or a bot that posts CI results into a room.
-- **Shared terminal in dchat-host**: a PTY offered like a forwarded service (read-only, or typing after the sharer allows it).
+- **`chalkroom-cli`**: a text-and-files native member built on the `protocol` crate, e.g. `tar c . | chalkroom send <link>`, or a bot that posts CI results into a room.
+- **Shared terminal in chalkroom-host**: a PTY offered like a forwarded service (read-only, or typing after the sharer allows it).
 - **Clipboard and file drop during remote control**: paste text or drop a file onto the shared screen, with the sharer's permission.

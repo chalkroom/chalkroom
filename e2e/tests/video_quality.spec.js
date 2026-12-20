@@ -73,7 +73,7 @@ async function expectSenders(page, expected, links = 1, timeout = 15000) {
   }, { timeout }).toEqual(Array.from({ length: links }, () => expected));
 }
 
-const selfKey = (page) => page.evaluate(() => window.__dchat.selfPubkey());
+const selfKey = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
 
 test('screen shares default to Balanced on every link: crisp 30 fps with the computed bitrate ceiling', async ({ browser }) => {
   const [ana, bo, cy] = await threeInVoice(browser);

@@ -1,4 +1,4 @@
-//! Who may connect: one dchat tab at a time, proven by a one-time code the user reads from
+//! Who may connect: one chalkroom tab at a time, proven by a one-time code the user reads from
 //! this terminal. Pure (the clock is passed in) and unit-tested.
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

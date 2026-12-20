@@ -4,7 +4,7 @@
 //! but at most one every [`MOVE_MIN_GAP_MS`] ([`MoveSpacer`]): 250 moves a second is as fluid
 //! as any display, and the unreliable state lane loses less when it isn't flooded.
 //!
-//! The sharer's tab forwards input to `dchat-host` over one WebSocket, one
+//! The sharer's tab forwards input to `chalkroom-host` over one WebSocket, one
 //! `TabToAgent::Input { who, ev }` message per frame (see `agent.rs`), at most 64 events per
 //! frame (`max_events_per_frame` in the host's config). The host allows that connection 500
 //! messages a second with a burst of 1000 and closes the session after 10 s over it
@@ -59,13 +59,13 @@ impl MoveSpacer {
     }
 }
 
-/// Frames per second toward dchat-host that carry positions and controller states, across all
+/// Frames per second toward chalkroom-host that carry positions and controller states, across all
 /// members. Frames of clicks, keys and the rest alone don't count, so this leaves them 100 of
 /// the host's 500 messages a second (and its burst of 1000 for a while beyond that).
 pub const AGENT_STATE_FRAMES_PER_SEC: f64 = 400.0;
 /// Frames that may go out back to back before the rate applies.
 pub const AGENT_STATE_FRAME_BURST: f64 = 40.0;
-/// dchat-host drops frames with more events than this (`max_events_per_frame`).
+/// chalkroom-host drops frames with more events than this (`max_events_per_frame`).
 pub const AGENT_MAX_EVENTS_PER_FRAME: usize = 64;
 
 /// Slack for floating-point refills, so a poll scheduled by `next_poll_in` finds its token.
@@ -146,7 +146,7 @@ fn split_rel((mut dx, mut dy): (i64, i64)) -> Vec<InputEvent> {
 /// One `TabToAgent::Input` message: the member's `who` and its events.
 pub type AgentFrame = (u32, Vec<InputEvent>);
 
-/// Sharer side: paces what goes to dchat-host (see the module docs).
+/// Sharer side: paces what goes to chalkroom-host (see the module docs).
 ///
 /// - State-lane events (`PointerAbs`, `PointerRel`, `Pad`) are coalesced per member: the
 ///   newest absolute position, the exact sum of relative moves, the newest state per pad.

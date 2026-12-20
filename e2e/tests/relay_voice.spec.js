@@ -3,8 +3,8 @@ import { createRoom, expectDirectMesh, expectNoStorage, inviteFrom, joinRoom, jo
 
 test.describe.configure({ timeout: 120000 });
 
-const stats = (page) => page.evaluate(() => window.__dchat.relayVoiceStats());
-const key = (page) => page.evaluate(() => window.__dchat.selfPubkey());
+const stats = (page) => page.evaluate(() => window.__chalkroom.relayVoiceStats());
+const key = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
 
 /** Ana, Bo and Cy in a room where Ana and Cy can't link directly (a NAT pair): Bo is between them. */
 async function splitRoom(browser) {
@@ -14,8 +14,8 @@ async function splitRoom(browser) {
   await joinRoom(cy.page, invite, 'Cy');
   for (const [m, name] of [[ana, 'Ana'], [bo, 'Bo'], [cy, 'Cy']]) await expectDirectMesh(m.page, ['Ana', 'Bo', 'Cy'], name);
   const [anaKey, cyKey] = [await key(ana.page), await key(cy.page)];
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.blockPeer(pk), anaKey);
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), anaKey);
   await expect(memberRow(ana.page, 'Cy')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   await expect(memberRow(cy.page, 'Ana')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   return { ana, bo, cy, anaKey, cyKey };
@@ -100,8 +100,8 @@ test('the member in between passes on only sealed packets, and only between memb
   // A direct link takes over when the pair can connect after all.
   await joinVoice(cy.page);
   await expect(voiceChip(cy.page, 'Ana').locator('.voice-chip-relayed')).toBeVisible({ timeout: 15000 });
-  await ana.page.evaluate((pk) => window.__dchat.unblockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.unblockPeer(pk), anaKey);
+  await ana.page.evaluate((pk) => window.__chalkroom.unblockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.unblockPeer(pk), anaKey);
   await expect(memberRow(cy.page, 'Ana')).toHaveAttribute('data-link', 'direct', { timeout: 45000 });
   await expect(voiceChip(cy.page, 'Ana').locator('.voice-chip-relayed')).toHaveCount(0, { timeout: 15000 });
   await expect.poll(async () => (await stats(cy.page)).targets.length, { timeout: 10000 }).toBe(0);

@@ -1,4 +1,4 @@
-//! End-to-end tests of dchat-relay over real WebSockets.
+//! End-to-end tests of chalkroom-relay over real WebSockets.
 
 use futures_util::{SinkExt, StreamExt};
 use protocol::{NostrBurnerKey, NostrEvent, KIND_EPHEMERAL_SIGNAL};
@@ -210,7 +210,7 @@ async fn serves_the_nip11_information_document() {
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     assert!(response.contains("application/nostr+json"));
     let body: Value = serde_json::from_str(response.split("\r\n\r\n").nth(1).unwrap()).unwrap();
-    assert_eq!(body["software"], "dchat-relay");
+    assert_eq!(body["software"], "chalkroom-relay");
     assert_eq!(body["supported_nips"], json!([1, 11, 16]));
 }
 

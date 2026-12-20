@@ -418,7 +418,7 @@ impl EngineHandle {
 pub fn spawn(mut engine: Engine, events: tokio::sync::mpsc::UnboundedSender<EngineEvent>) -> EngineHandle {
     let (tx, rx) = mpsc::channel::<EngineCmd>();
     std::thread::Builder::new()
-        .name("dchat-host-engine".into())
+        .name("chalkroom-host-engine".into())
         .spawn(move || loop {
             let produced = match rx.recv_timeout(Duration::from_millis(50)) {
                 Ok(cmd) => engine.handle(cmd, Instant::now()),

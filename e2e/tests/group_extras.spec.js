@@ -126,10 +126,10 @@ test('private DMs reach only their recipient, also when relayed, and @mentions h
   await expect(cy.page.locator('body')).not.toContainText('psst');
 
   // Relayed DM: Ana and Cy have no direct link; Bo relays it without being able to read it.
-  const anaKey = await ana.page.evaluate(() => window.__dchat.selfPubkey());
-  const cyKey = await cy.page.evaluate(() => window.__dchat.selfPubkey());
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.blockPeer(pk), anaKey);
+  const anaKey = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
+  const cyKey = await cy.page.evaluate(() => window.__chalkroom.selfPubkey());
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), anaKey);
   await expect(memberRow(ana.page, 'Cy')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   await ana.page.locator('#dm-panel button[title="Close"]').click();
   await memberRow(ana.page, 'Cy').locator('.dm-btn').click();

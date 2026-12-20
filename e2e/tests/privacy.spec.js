@@ -27,8 +27,8 @@ test('handshakes through the relays are sealed: the room key alone does not reve
   const adminUrl = await createRoom(ana.page, { name: 'Ana' });
   await joinRoom(bo.page, inviteFrom(adminUrl), 'Bo');
   await expectDirectMesh(ana.page, ['Ana', 'Bo'], 'Ana');
-  const anaKey = await ana.page.evaluate(() => window.__dchat.selfPubkey());
-  const boKey = await bo.page.evaluate(() => window.__dchat.selfPubkey());
+  const anaKey = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
+  const boKey = await bo.page.evaluate(() => window.__chalkroom.selfPubkey());
 
   const events = published
     .map((m) => JSON.parse(m))
@@ -70,7 +70,7 @@ test('relays see a new key after the room moves, while members keep their identi
     .map((m) => JSON.parse(m))
     .filter(([type]) => type === 'EVENT')
     .map(([, event]) => event.pubkey));
-  const selfKey = (page) => page.evaluate(() => window.__dchat.selfPubkey());
+  const selfKey = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
 
   const adminUrl = await createRoom(ana.page, { name: 'Ana' });
   await joinRoom(bo.page, inviteFrom(adminUrl), 'Bo');
@@ -131,7 +131,7 @@ test.describe('hiding IP addresses', () => {
       relayIps: ['127.0.0.1'],
       listeningPort: TURN_PORT,
       authMech: 'long-term',
-      credentials: { dchat: 'test-secret' },
+      credentials: { chalkroom: 'test-secret' },
       debugLevel: 'OFF',
     });
     turn.start();
@@ -144,7 +144,7 @@ test.describe('hiding IP addresses', () => {
     const bo = await newMember(browser, 'Bo');
     for (const m of [ana, bo]) {
       await m.context.route('**/ice-servers', (route) => route.fulfill({
-        json: { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'dchat', credential: 'test-secret' }] },
+        json: { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'chalkroom', credential: 'test-secret' }] },
       }));
     }
 

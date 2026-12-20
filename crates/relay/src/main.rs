@@ -1,4 +1,4 @@
-//! `dchat-relay`: run the dchat Nostr relay. Put it behind a TLS reverse proxy (Caddy):
+//! `chalkroom-relay`: run the chalkroom Nostr relay. Put it behind a TLS reverse proxy (Caddy):
 //! browsers on an HTTPS page can only open `wss://` connections.
 
 use clap::Parser;
@@ -7,27 +7,27 @@ use std::net::SocketAddr;
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser, Debug)]
-#[command(version, about = "RAM-only Nostr relay for dchat signaling (ephemeral events only, nothing stored)")]
+#[command(version, about = "RAM-only Nostr relay for chalkroom signaling (ephemeral events only, nothing stored)")]
 struct Args {
     /// Address to listen on (plain WebSocket; terminate TLS in front of it).
-    #[arg(long, default_value = "127.0.0.1:7447", env = "DCHAT_RELAY_LISTEN")]
+    #[arg(long, default_value = "127.0.0.1:7447", env = "CHALKROOM_RELAY_LISTEN")]
     listen: SocketAddr,
 
     /// Only accept browsers from these origins, e.g. https://chat.example.com (repeatable).
     /// Default: any origin.
-    #[arg(long = "allowed-origin", env = "DCHAT_RELAY_ALLOWED_ORIGINS", value_delimiter = ',')]
+    #[arg(long = "allowed-origin", env = "CHALKROOM_RELAY_ALLOWED_ORIGINS", value_delimiter = ',')]
     allowed_origins: Vec<String>,
 
     /// Read the client IP from X-Forwarded-For (set when behind a proxy you control).
-    #[arg(long, env = "DCHAT_RELAY_TRUST_PROXY")]
+    #[arg(long, env = "CHALKROOM_RELAY_TRUST_PROXY")]
     trust_proxy: bool,
 
     /// Open connections allowed per client IP.
-    #[arg(long, default_value_t = 64, env = "DCHAT_RELAY_MAX_CONNECTIONS_PER_IP")]
+    #[arg(long, default_value_t = 64, env = "CHALKROOM_RELAY_MAX_CONNECTIONS_PER_IP")]
     max_connections_per_ip: usize,
 
     /// Relay name shown in its NIP-11 information document.
-    #[arg(long, default_value = "dchat-relay", env = "DCHAT_RELAY_NAME")]
+    #[arg(long, default_value = "chalkroom-relay", env = "CHALKROOM_RELAY_NAME")]
     name: String,
 }
 
@@ -40,7 +40,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args = Args::parse();
     let cfg = RelayConfig {
-        // `DCHAT_RELAY_ALLOWED_ORIGINS=` (empty) means any origin, not "an empty origin".
+        // `CHALKROOM_RELAY_ALLOWED_ORIGINS=` (empty) means any origin, not "an empty origin".
         allowed_origins: args
             .allowed_origins
             .into_iter()
@@ -53,7 +53,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..RelayConfig::default()
     };
     tracing::info!(
-        "dchat-relay {} listening on {} (origins: {}, trust proxy: {})",
+        "chalkroom-relay {} listening on {} (origins: {}, trust proxy: {})",
         env!("CARGO_PKG_VERSION"),
         args.listen,
         if cfg.allowed_origins.is_empty() { "any".to_string() } else { cfg.allowed_origins.join(", ") },
@@ -83,5 +83,5 @@ async fn shutdown_signal() {
         _ = ctrl_c => {},
         _ = terminate => {},
     }
-    tracing::info!("dchat-relay shutting down");
+    tracing::info!("chalkroom-relay shutting down");
 }

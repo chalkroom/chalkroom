@@ -16,7 +16,7 @@ test.afterAll(() => {
 });
 
 function makeFolder(name, files) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dchat-zip-'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chalkroom-zip-'));
   made.push(base);
   const root = path.join(base, name);
   for (const [relative, content] of Object.entries(files)) {
@@ -124,7 +124,7 @@ test('a folder downloads as one zip: every file byte-exact, directories kept, no
 
 test('with a save picker the zip is written straight to the chosen file, from the folder browser too', async ({ browser }) => {
   // The real picker can't be driven by a test: it hands out a file in the origin-private
-  // file system instead (test only; dchat itself stores nothing).
+  // file system instead (test only; chalkroom itself stores nothing).
   const [ana, bo] = await room(browser, ['Ana', 'Bo'], async ([, bo]) => {
     await bo.context.addInitScript(() => {
       window.showSaveFilePicker = async ({ suggestedName }) => {
@@ -167,7 +167,7 @@ test('a file that fails midway is cut out of a zip being written to disk', async
   const files = {};
   for (let i = 0; i < 6; i++) files[`part${i}.bin`] = BINARY;
   await shareFolder(ana.page, makeFolder('Cut', files));
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(150));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(150));
   const card = bo.page.locator('.folder-card');
   await card.locator('.folder-zip-btn').click();
   await expect(card.locator('.folder-zip-status')).toContainText(/Zipping: [1-4] of 6 files/, { timeout: 30000 });
@@ -199,7 +199,7 @@ test('a zip can be cancelled, and one cut short by Stop sharing keeps the files 
   for (let i = 0; i < 6; i++) files[`part${i}.bin`] = BINARY;
   await shareFolder(ana.page, makeFolder('Slow', files));
   await bo.page.evaluate(() => { delete window.showSaveFilePicker; });
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(150));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(150));
   const card = bo.page.locator('.folder-card');
 
   // Cancel: nothing is handed over, the button is back.

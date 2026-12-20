@@ -1,9 +1,9 @@
-//! The link between the sharer's dchat tab and the local `dchat-host` app, which injects
+//! The link between the sharer's chalkroom tab and the local `chalkroom-host` app, which injects
 //! remote-control input into the operating system. JSON over `ws://127.0.0.1:PORT`.
 //!
-//! Pairing is mutual: the app prints a one-time code, the user types it into dchat, and each
+//! Pairing is mutual: the app prints a one-time code, the user types it into chalkroom, and each
 //! side proves it knows the code (HMAC over both nonces) before anything else happens. So
-//! the app only obeys the user's own dchat tab, and the tab never sends keystrokes to some
+//! the app only obeys the user's own chalkroom tab, and the tab never sends keystrokes to some
 //! other program that happens to listen on the port.
 
 use crate::input::{InputEvent, PointerMode};
@@ -257,6 +257,7 @@ mod tests {
             services: vec![ServiceSpec { id: 0, label: "ComfyUI".into(), target: "127.0.0.1:8188".into() }],
         };
         vec![
+            // Sample text only (the app's former name): it is part of the recorded fingerprint.
             AgentToTab::Challenge { v: 1, nonce: "n".into(), os: AgentOs::Linux, agent: "dchat-host 0.1.0".into() },
             AgentToTab::Paired { proof: "p".into(), token: "t".into(), caps: caps.clone() },
             AgentToTab::Resumed { proof: "p".into(), caps },

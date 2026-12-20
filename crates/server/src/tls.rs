@@ -5,7 +5,7 @@ use std::net::IpAddr;
 pub async fn generate_self_signed_config(lan_ip: Option<IpAddr>) -> Result<RustlsConfig, Box<dyn std::error::Error>> {
     let mut params = CertificateParams::default();
     let mut dn = DistinguishedName::new();
-    dn.push(DnType::CommonName, "dchat-local");
+    dn.push(DnType::CommonName, "chalkroom-local");
     dn.push(DnType::OrganizationName, "Ephemeral P2P Chat");
     params.distinguished_name = dn;
 

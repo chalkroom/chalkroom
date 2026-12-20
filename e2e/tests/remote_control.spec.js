@@ -37,7 +37,7 @@ async function sharingRoom(browser, others, surface = 'monitor', { screen, share
   for (const m of members.slice(1)) {
     await expect(voiceChip(m.page, 'Ana')).toHaveAttribute('data-video', 'screen', { timeout: 15000 });
   }
-  const anaKey = await ana.page.evaluate(() => window.__dchat.selfPubkey());
+  const anaKey = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
   return { members, anaKey };
 }
 
@@ -53,7 +53,7 @@ const RECORD_STATE_SENDS = () => {
   };
 };
 
-/** Init script: every JSON message the tab sends to dchat-host (`window.__agentSent`). */
+/** Init script: every JSON message the tab sends to chalkroom-host (`window.__agentSent`). */
 const RECORD_AGENT_MESSAGES = () => {
   window.__agentSent = [];
   const send = WebSocket.prototype.send;
@@ -121,10 +121,10 @@ test('pair the app, request, allow, control mouse and keyboard, release and revo
   const { members: [ana, bo], anaKey } = await sharingRoom(browser, ['Bo']);
   await expect(tile(bo.page, anaKey).locator('.control-request-btn')).toHaveCount(0, { timeout: 2000 });
 
-  // The dialog says where to get dchat-host (the site's configured download address).
+  // The dialog says where to get chalkroom-host (the site's configured download address).
   await ana.page.locator('#control-host-btn').click();
   const download = ana.page.locator('#agent-download-link');
-  await expect(download).toHaveAttribute('href', 'https://downloads.example.test/dchat-host');
+  await expect(download).toHaveAttribute('href', 'https://downloads.example.test/chalkroom-host');
   await expect(download).toHaveAttribute('rel', 'noopener noreferrer');
   await ana.page.locator('#control-host-modal .modal-title-row button').click();
 
@@ -180,7 +180,7 @@ test('one mouse and keyboard holder; nobody else gets input through', async ({ b
   await ana.page.locator('#control-host-modal .modal-title-row button').click();
 
   // Cy, with no rights, tries to type on Ana's computer: nothing arrives.
-  await cy.page.evaluate((pk) => window.__dchat.sendRawInput(pk, JSON.stringify([
+  await cy.page.evaluate((pk) => window.__chalkroom.sendRawInput(pk, JSON.stringify([
     { k: 'Key', code: 'KeyZ', down: true, repeat: false },
   ])), anaKey);
 
@@ -199,7 +199,7 @@ test('one mouse and keyboard holder; nobody else gets input through', async ({ b
   await expect(tile(bo.page, anaKey).locator('.control-holder')).toContainText('Cy');
 
   // Bo's raw input no longer gets through; Cy's does.
-  await bo.page.evaluate((pk) => window.__dchat.sendRawInput(pk, JSON.stringify([
+  await bo.page.evaluate((pk) => window.__chalkroom.sendRawInput(pk, JSON.stringify([
     { k: 'Key', code: 'KeyX', down: true, repeat: false },
   ])), anaKey);
   await cy.page.locator(`#control-surface-${anaKey}`).click();
@@ -231,8 +231,8 @@ test('prompts show in fullscreen; losing the link releases held keys; window sha
   await waitForEvents((ev) => ev.some((e) => e.k === 'Key' && e.code === 'ControlLeft' && e.down));
 
   // The link between them drops: Ana's tab revokes Bo and the app lets go of the key.
-  const boKey = await bo.page.evaluate(() => window.__dchat.selfPubkey());
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), boKey);
+  const boKey = await bo.page.evaluate(() => window.__chalkroom.selfPubkey());
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), boKey);
   await waitForEvents((ev) => ev.some((e) => e.k === 'Key' && e.code === 'ControlLeft' && !e.down));
   await bo.page.keyboard.up('ControlLeft');
   for (const m of [ana, bo]) await m.context.close();
@@ -431,7 +431,7 @@ test('pointer moves go out at once, at least 4 ms apart, and the last position a
   for (const m of [ana, bo]) await m.context.close();
 });
 
-test('dchat-host is told the source size of the shared screen under every preset', async ({ browser }) => {
+test('chalkroom-host is told the source size of the shared screen under every preset', async ({ browser }) => {
   const pick = async (page, preset) => {
     await page.locator('#screen-quality-btn').click();
     await page.locator(`#screen-quality-menu .quality-option[data-preset="${preset}"]`).click();

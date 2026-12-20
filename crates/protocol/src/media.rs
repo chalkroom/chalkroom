@@ -5,7 +5,7 @@
 //!   thumbnail and, for voice messages, a waveform. Every member checks it with
 //!   `MediaInfo::is_valid` before showing or logging the offer, so logs never differ.
 //! - `preview_type` is the allow-list of types shown inline. SVG is never in it: a `blob:` URL
-//!   has dchat's own origin, so an SVG opened from one could run scripts as dchat.
+//!   has chalkroom's own origin, so an SVG opened from one could run scripts as chalkroom.
 //! - `strip_jpeg_gps` removes a photo's location before sending, without re-encoding it.
 
 use base64::{engine::general_purpose::STANDARD, Engine};
@@ -27,7 +27,7 @@ pub enum MediaKind {
     Image,
     Video,
     Audio,
-    /// Recorded in dchat: shown as a voice message with its waveform.
+    /// Recorded in chalkroom: shown as a voice message with its waveform.
     Voice,
 }
 
@@ -86,7 +86,7 @@ fn essence(mime_type: &str) -> String {
     mime_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase()
 }
 
-/// The type a preview is built with, when `mime_type` is one dchat shows inline; `None`
+/// The type a preview is built with, when `mime_type` is one chalkroom shows inline; `None`
 /// otherwise (SVG included). The browser still has to decode it: whatever fails shows as a
 /// plain file.
 pub fn preview_type(mime_type: &str) -> Option<&'static str> {

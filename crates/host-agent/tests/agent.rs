@@ -1,4 +1,4 @@
-//! dchat-host over real WebSockets, with the recording injector.
+//! chalkroom-host over real WebSockets, with the recording injector.
 
 use futures_util::{SinkExt, StreamExt};
 use host_agent::engine::Engine;

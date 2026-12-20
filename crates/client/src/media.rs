@@ -274,8 +274,8 @@ impl ScreenInfo {
 }
 
 /// Share the screen at `fps` (both the ideal and the maximum). The picker leans towards a
-/// whole screen (what remote control needs) and leaves this dchat tab out. There is no size
-/// cap here: the returned `ScreenInfo` must be the source's own size, which dchat-host
+/// whole screen (what remote control needs) and leaves this chalkroom tab out. There is no size
+/// cap here: the returned `ScreenInfo` must be the source's own size, which chalkroom-host
 /// matches against its monitors. Presets cap the size afterwards with `apply_capture`.
 pub async fn capture_screen(fps: u32) -> Result<(MediaStreamTrack, ScreenInfo), JsValue> {
     let media_devices = window().ok_or("No window")?.navigator().media_devices()?;

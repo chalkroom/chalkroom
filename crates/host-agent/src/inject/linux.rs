@@ -1,5 +1,5 @@
 //! Linux: virtual input devices through uinput, which works the same on X11 and Wayland.
-//! Needs write access to /dev/uinput (the udev rule in `dist/60-dchat-host.rules`).
+//! Needs write access to /dev/uinput (the udev rule in `dist/60-chalkroom-host.rules`).
 //!
 //! Three devices: a keyboard, an absolute pointer for desktop mode (like a VM "tablet") and
 //! a relative mouse for game mode, so absolute and relative motion never mix on one device.
@@ -51,7 +51,7 @@ impl Default for UinputInjector {
 
 fn explain(err: &io::Error) -> String {
     match err.kind() {
-        io::ErrorKind::PermissionDenied => "no permission to use /dev/uinput: install dist/60-dchat-host.rules \
+        io::ErrorKind::PermissionDenied => "no permission to use /dev/uinput: install dist/60-chalkroom-host.rules \
             (see the README), then log out and back in"
             .into(),
         io::ErrorKind::NotFound => "/dev/uinput is missing: run `sudo modprobe uinput` \
@@ -101,14 +101,14 @@ fn create_devices() -> io::Result<Devices> {
         keys.insert(KeyCode(keymap::evdev(code)));
     }
     let keyboard = VirtualDevice::builder()?
-        .name("dchat-host keyboard")
+        .name("chalkroom-host keyboard")
         .input_id(InputId::new(BusType::BUS_USB, VENDOR, 0x0001, 1))
         .with_keys(&keys)?
         .build()?;
 
     let axis = |code| UinputAbsSetup::new(code, AbsInfo::new(0, 0, 65535, 0, 0, 0));
     let pointer = VirtualDevice::builder()?
-        .name("dchat-host pointer")
+        .name("chalkroom-host pointer")
         .input_id(InputId::new(BusType::BUS_USB, VENDOR, 0x0002, 1))
         .with_keys(&buttons())?
         .with_absolute_axis(&axis(AbsoluteAxisCode::ABS_X))?
@@ -117,7 +117,7 @@ fn create_devices() -> io::Result<Devices> {
         .build()?;
 
     let mouse = VirtualDevice::builder()?
-        .name("dchat-host mouse")
+        .name("chalkroom-host mouse")
         .input_id(InputId::new(BusType::BUS_USB, VENDOR, 0x0003, 1))
         .with_keys(&buttons())?
         .with_relative_axes(&wheels(&[RelativeAxisCode::REL_X, RelativeAxisCode::REL_Y]))?

@@ -36,7 +36,7 @@ async function download(page, timeout = 60000) {
   return { data: Buffer.concat(chunks), logs };
 }
 
-const mirrored = (page) => page.evaluate(() => window.__dchat.mirroredFiles());
+const mirrored = (page) => page.evaluate(() => window.__chalkroom.mirroredFiles());
 
 test('a file held by two members is downloaded from both at once, byte-exact', async ({ browser }) => {
   const [ana, bo, cy] = await room(browser, ['Ana', 'Bo', 'Cy']);
@@ -71,7 +71,7 @@ test('a slow holder is replaced instead of holding the download back', async ({ 
   await expect(cy.page.locator('.file-copies')).toHaveText('+1 copies', { timeout: 10000 });
 
   // Ana now sends a chunk every 400 ms: her first range alone would take 25 s.
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(400));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(400));
   const started = Date.now();
   const got = await download(cy.page, 40000);
   expect(Buffer.compare(got.data, content)).toBe(0);
@@ -86,7 +86,7 @@ test('a holder that sends other bytes costs one download; the next one skips it'
   await share(ana.page, 'checked.bin', content);
   await download(bo.page);
   await expect(cy.page.locator('.file-copies')).toHaveText('+1 copies', { timeout: 10000 });
-  await bo.page.evaluate(() => window.__dchat.corruptMirrors(true));
+  await bo.page.evaluate(() => window.__chalkroom.corruptMirrors(true));
 
   let downloads = 0;
   cy.page.on('download', () => { downloads += 1; });
@@ -109,7 +109,7 @@ test('a holder that leaves midway: the others send what it still owed', async ({
   await share(ana.page, 'handover.bin', content);
   await download(bo.page);
   await expect(cy.page.locator('.file-copies')).toHaveText('+1 copies', { timeout: 10000 });
-  for (const m of [ana, bo]) await m.page.evaluate(() => window.__dchat.throttleUploads(25));
+  for (const m of [ana, bo]) await m.page.evaluate(() => window.__chalkroom.throttleUploads(25));
 
   await cy.page.evaluate(() => { delete window.showSaveFilePicker; });
   const downloadPromise = cy.page.waitForEvent('download', { timeout: 60000 });

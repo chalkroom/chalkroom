@@ -5,7 +5,7 @@
 //! and the unordered, unreliable `input-state` lane (pointer and controller positions: only
 //! the newest value matters). Every packet is sealed with the room key, and the AAD binds it
 //! to its lane, sequence number, sender and recipient. From the sharer's tab to the local
-//! `dchat-host` app the same events travel as JSON.
+//! `chalkroom-host` app the same events travel as JSON.
 
 use crate::crypto::{KEY_LENGTH, NONCE_LENGTH};
 use crate::keycodes::DomCode;

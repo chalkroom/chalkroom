@@ -4,7 +4,7 @@ import { createRoom, expectDirectMesh, expectNoStorage, inviteFrom, joinRoom, me
 test.describe.configure({ timeout: 150000 });
 
 const notice = (page, text) => page.locator('.system-notice', { hasText: text });
-const keyState = (page) => page.evaluate(() => window.__dchat.adminKeyState());
+const keyState = (page) => page.evaluate(() => window.__chalkroom.adminKeyState());
 const adminParam = (url) => new URL(url).hash.match(/(?:^#|&)adm=([^&]+)/)?.[1];
 
 /** Members join one at a time, so the creator sees them in this order (their seniority). */
@@ -44,7 +44,7 @@ test('the admin closes the tab: the longest-present member takes over after a wh
 
   // Closing the context skips the clean leave: the dropped link is detected instead, and Ana
   // counts as away until the grace (shortened here from 5 minutes) runs out.
-  for (const m of [bo, cy]) await m.page.evaluate(() => window.__dchat.awayGraceMs(2000));
+  for (const m of [bo, cy]) await m.page.evaluate(() => window.__chalkroom.awayGraceMs(2000));
   await ana.context.close();
   await expect(bo.page.locator('.member-row')).toHaveCount(2, { timeout: 30000 });
   await bo.page.waitForTimeout(10000);

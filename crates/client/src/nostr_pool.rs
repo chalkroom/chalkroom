@@ -24,12 +24,12 @@ const WAKE_PROBE_MS: i32 = 3500;
 const WAKE_POLL_MS: f64 = 250.0;
 
 /// The protocol version this tab speaks. E2E builds can pretend to be another version
-/// (`window.__dchatProtocolVersion`, set before the app loads).
+/// (`window.__chalkroomProtocolVersion`, set before the app loads).
 pub fn protocol_version() -> u32 {
     #[cfg(feature = "e2e-hooks")]
     {
         let forced = web_sys::window()
-            .and_then(|w| js_sys::Reflect::get(&w, &"__dchatProtocolVersion".into()).ok())
+            .and_then(|w| js_sys::Reflect::get(&w, &"__chalkroomProtocolVersion".into()).ok())
             .and_then(|v| v.as_f64());
         if let Some(version) = forced {
             return version as u32;
@@ -47,7 +47,7 @@ thread_local! {
     static FRAME_SIZES: RefCell<HashMap<&'static str, usize>> = RefCell::new(HashMap::new());
 }
 
-/// Test hook: `FRAME_SIZES` as a JS object (`window.__dchat.relayFrameSizes()`).
+/// Test hook: `FRAME_SIZES` as a JS object (`window.__chalkroom.relayFrameSizes()`).
 #[cfg(feature = "e2e-hooks")]
 pub fn frame_sizes() -> wasm_bindgen::JsValue {
     let object = js_sys::Object::new();

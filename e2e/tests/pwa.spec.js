@@ -8,14 +8,14 @@ import { createRoom, expectNoStorage, inviteFrom, newMember, sendMessage } from 
 
 const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 
-/** A link to `adminUrl`'s room as another dchat site would print it. */
+/** A link to `adminUrl`'s room as another chalkroom site would print it. */
 function foreignLink(adminUrl) {
-  return `https://mirror.example/dchat/${new URL(inviteFrom(adminUrl)).hash}`;
+  return `https://mirror.example/chalkroom/${new URL(inviteFrom(adminUrl)).hash}`;
 }
 
 /** A link to some other room (fresh ID and key). */
 function otherRoomLink() {
-  return `https://dchat.example/#room=${crypto.randomBytes(8).toString('hex')}&key=${crypto.randomBytes(32).toString('base64url')}`;
+  return `https://chalkroom.example/#room=${crypto.randomBytes(8).toString('hex')}&key=${crypto.randomBytes(32).toString('base64url')}`;
 }
 
 const roomOf = (page) => page.evaluate(() => new URLSearchParams(location.hash.slice(1)).get('room'));
@@ -82,7 +82,7 @@ test('join with a link: any site or a bare fragment; the key never leaves the pa
   await guest.page.goto('/');
   await expect(guest.page.locator('#join-link-btn')).toBeDisabled();
   // Anything without a room and a valid key is refused in place.
-  for (const bad of ['hello', 'https://mirror.example/dchat/', '#room=abc&key=c2hvcnQ']) {
+  for (const bad of ['hello', 'https://mirror.example/chalkroom/', '#room=abc&key=c2hvcnQ']) {
     await guest.page.locator('#join-link-input').fill(bad);
     await guest.page.locator('#join-link-btn').click();
     await expect(guest.page.locator('.join-link-invalid')).toBeVisible();

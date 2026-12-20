@@ -16,9 +16,9 @@ import {
 // theirs).
 test.describe.configure({ timeout: 150000 });
 
-const selfKey = (page) => page.evaluate(() => window.__dchat.selfPubkey());
-const freeze = (member) => member.page.evaluate(() => window.__dchat.simulateFreeze());
-const resume = (member, pausedMs = 60000) => member.page.evaluate((ms) => window.__dchat.simulateResume(ms), pausedMs);
+const selfKey = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
+const freeze = (member) => member.page.evaluate(() => window.__chalkroom.simulateFreeze());
+const resume = (member, pausedMs = 60000) => member.page.evaluate((ms) => window.__chalkroom.simulateResume(ms), pausedMs);
 
 async function room(browser, names) {
   const members = [];
@@ -95,8 +95,8 @@ test('the wipe reaches a member without a direct link to the admin', async ({ br
   const { members: [ana, bo, cy] } = await room(browser, ['Ana', 'Bo', 'Cy']);
   const anaKey = await selfKey(ana.page);
   const cyKey = await selfKey(cy.page);
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.blockPeer(pk), anaKey);
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), anaKey);
   await expect(memberRow(ana.page, 'Cy')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   await expect(memberRow(cy.page, 'Ana')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
 
@@ -154,7 +154,7 @@ test('a member cannot wipe the room: a wipe from a non-admin is ignored', async 
   await expect(bo.page.locator('.message-row', { hasText: 'Stays put' })).toBeVisible();
 
   // Bo signs a wipe itself (no button offers it): Ana checks the author against its roster.
-  const sent = await bo.page.evaluate(() => window.__dchat.sendWipeUnchecked());
+  const sent = await bo.page.evaluate(() => window.__chalkroom.sendWipeUnchecked());
   expect(sent).toBe(true);
   await sendMessage(bo.page, 'After the attempt');
   await expect(ana.page.locator('.message-row', { hasText: 'After the attempt' })).toBeVisible();

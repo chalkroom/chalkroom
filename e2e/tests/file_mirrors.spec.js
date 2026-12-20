@@ -12,7 +12,7 @@ async function room(browser, names) {
   return { members, invite };
 }
 
-const mirrored = (page) => page.evaluate(() => window.__dchat.mirroredFiles());
+const mirrored = (page) => page.evaluate(() => window.__chalkroom.mirroredFiles());
 const leave = (page) => page.locator('#wipe-session-btn').click();
 
 test('a member who downloaded a file keeps serving it after its sender left', async ({ browser }) => {
@@ -74,7 +74,7 @@ test('a copy that was altered is discarded: only the bytes of the signed card ar
   await expect(cy.page.locator('.file-copies')).toHaveText('+1 copies', { timeout: 10000 });
 
   // Bo turns dishonest, and is Cy's only source.
-  await bo.page.evaluate(() => window.__dchat.corruptMirrors(true));
+  await bo.page.evaluate(() => window.__chalkroom.corruptMirrors(true));
   await leave(ana.page);
   await expectDirectMesh(cy.page, ['Bo', 'Cy'], 'Cy');
   await cy.page.evaluate(() => { delete window.showSaveFilePicker; });
@@ -98,20 +98,20 @@ test('a download moves on to another holder when its source leaves', async ({ br
   await expect.poll(() => mirrored(bo.page)).toHaveLength(1);
 
   // Cy pulls from the author (slowly), who leaves midway: Bo sends the rest.
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(150));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(150));
   await cy.page.evaluate(() => { delete window.showSaveFilePicker; });
   const downloadPromise = cy.page.waitForEvent('download', { timeout: 60000 });
   await cy.page.locator('.file-card .file-download-btn').click();
   await expect(cy.page.locator('.file-card .file-progress-fill')).toBeVisible({ timeout: 10000 });
   await cy.page.waitForTimeout(1500);
-  const before = await bo.page.evaluate(() => window.__dchat.fileRequestsSent());
+  const before = await bo.page.evaluate(() => window.__chalkroom.fileRequestsSent());
   await leave(ana.page);
   const download = await downloadPromise;
   const chunks = [];
   for await (const chunk of await download.createReadStream()) chunks.push(chunk);
   expect(Buffer.concat(chunks).toString('utf-8')).toBe(content);
   await expect(cy.page.locator('.file-card')).toContainText('Download complete');
-  expect(await bo.page.evaluate(() => window.__dchat.fileRequestsSent())).toBe(before);
+  expect(await bo.page.evaluate(() => window.__chalkroom.fileRequestsSent())).toBe(before);
 
   for (const m of [ana, bo, cy]) await m.context.close();
 });

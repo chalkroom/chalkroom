@@ -208,7 +208,7 @@ pub struct MyVoiceUi {
 /// Forwarded services as the UI shows them (`session/tunnel.rs`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServicesUi {
-    /// dchat-host is paired: needed to share a service and to use one.
+    /// chalkroom-host is paired: needed to share a service and to use one.
     pub app: bool,
     /// What this computer's app can forward, shared or not.
     pub mine: Vec<MyServiceUi>,
@@ -358,7 +358,7 @@ pub enum FileTransferStatus {
     /// `connections`: the main link plus the sender's open file links to us.
     Downloading { progress: u8, speed_kb: u64, connections: u8 },
     /// Received in full and waiting in RAM for a tap on Save (iOS: the share sheet needs
-    /// one, and handing the file over unasked would take the person out of dchat).
+    /// one, and handing the file over unasked would take the person out of chalkroom).
     /// `withdrawn`: the sender withdrew the offer since, so it can't be downloaded again.
     ReadyToSave { summary: DownloadSummary, withdrawn: bool },
     Completed { summary: DownloadSummary, withdrawn: bool },
@@ -688,18 +688,18 @@ pub fn create_room(caps: RoomCaps) -> Result<(), String> {
     Ok(())
 }
 
-/// Where people get the dchat-host app: `DCHAT_HOST_DOWNLOAD_URL` at build time, otherwise
+/// Where people get the chalkroom-host app: `CHALKROOM_HOST_DOWNLOAD_URL` at build time, otherwise
 /// the Releases page of the GitHub repository that built this site (GitHub Actions sets
 /// `GITHUB_REPOSITORY`), otherwise unknown.
 pub fn host_download_url() -> Option<String> {
-    let configured = option_env!("DCHAT_HOST_DOWNLOAD_URL").map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
+    let configured = option_env!("CHALKROOM_HOST_DOWNLOAD_URL").map(str::trim).filter(|u| !u.is_empty()).map(str::to_string);
     let releases = option_env!("GITHUB_REPOSITORY")
         .filter(|repo| !repo.is_empty())
         .map(|repo| format!("https://github.com/{repo}/releases/latest"));
     configured.or(releases).filter(|u| u.starts_with("https://") || u.starts_with("http://"))
 }
 
-/// The app's own address without the fragment, e.g. `https://user.github.io/dchat/`.
+/// The app's own address without the fragment, e.g. `https://user.github.io/chalkroom/`.
 /// Use this instead of `/`, which is the root of the whole site when the app is hosted
 /// under a path.
 pub fn page_base_url() -> String {

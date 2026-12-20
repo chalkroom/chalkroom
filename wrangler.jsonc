@@ -1,7 +1,7 @@
 // Cloudflare Workers deployment: the static client plus worker/index.js (GET /ice-servers).
 // One-time setup and secrets: see README "Cloudflare (Workers + TURN)".
 {
-  "name": "dchat",
+  "name": "chalkroom",
   "main": "worker/index.js",
   "compatibility_date": "2026-10-01",
   "assets": {

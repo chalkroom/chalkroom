@@ -1,5 +1,5 @@
-# Build and publish the dchat-relay container image to GitHub Container Registry:
-#   ghcr.io/<owner>/dchat-relay:latest (and :sha-<commit>)
+# Build and publish the chalkroom-relay container image to GitHub Container Registry:
+#   ghcr.io/<owner>/chalkroom-relay:latest (and :sha-<commit>)
 # Runs when the relay or the shared protocol code changes on main, or by hand.
 name: Publish relay image
 
@@ -40,7 +40,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/dchat-relay
+          images: ghcr.io/${{ github.repository_owner }}/chalkroom-relay
           tags: |
             type=raw,value=latest
             type=sha

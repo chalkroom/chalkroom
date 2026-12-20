@@ -18,12 +18,12 @@ captions-model:
 		mv crates/client/models/whisper-tiny.gguf.part crates/client/models/whisper-tiny.gguf; }
 
 build-host-agent:
-	@echo "==> Building dchat-host (remote-control companion app)..."
+	@echo "==> Building chalkroom-host (remote-control companion app)..."
 	cargo build -p host-agent --release
 
 build-client-e2e: captions-model
 	@echo "==> Building WebAssembly client with E2E test hooks (dist-e2e, never deployed)..."
-	cd crates/client && DCHAT_HOST_DOWNLOAD_URL=https://downloads.example.test/dchat-host trunk build index.html --release --features e2e-hooks --dist dist-e2e
+	cd crates/client && CHALKROOM_HOST_DOWNLOAD_URL=https://downloads.example.test/chalkroom-host trunk build index.html --release --features e2e-hooks --dist dist-e2e
 
 build-server:
 	@echo "==> Building Axum server..."
@@ -34,12 +34,12 @@ test-rust:
 	cargo test --workspace
 
 build-relay:
-	@echo "==> Building dchat-relay (release)..."
+	@echo "==> Building chalkroom-relay (release)..."
 	cargo build -p relay --release --locked
 
 relay-image:
-	@echo "==> Building the dchat-relay container image..."
-	docker build -f crates/relay/Dockerfile -t dchat-relay .
+	@echo "==> Building the chalkroom-relay container image..."
+	docker build -f crates/relay/Dockerfile -t chalkroom-relay .
 
 test-worker:
 	@echo "==> Running Cloudflare Worker unit tests..."
@@ -52,11 +52,11 @@ test-e2e: build-client-e2e
 test: test-rust test-worker test-e2e
 
 serve: build-client
-	@echo "==> Starting dchat server in HTTPS mode (default port 8443)..."
+	@echo "==> Starting chalkroom server in HTTPS mode (default port 8443)..."
 	cargo run -p server --release -- --port 8443 --static-dir crates/client/dist
 
 serve-http: build-client
-	@echo "==> Starting dchat server in HTTP mode (port 3000)..."
+	@echo "==> Starting chalkroom server in HTTP mode (port 3000)..."
 	cargo run -p server --release -- --http --port 3000 --static-dir crates/client/dist
 
 deploy-cloudflare: build-client

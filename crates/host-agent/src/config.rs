@@ -1,4 +1,4 @@
-//! Who may talk to dchat-host and how much. Pure and unit-tested.
+//! Who may talk to chalkroom-host and how much. Pure and unit-tested.
 
 use std::time::{Duration, Instant};
 
@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 pub struct AgentConfig {
     /// The port in the Host header must match (blocks DNS-rebinding attacks).
     pub port: u16,
-    /// Browser origins of dchat sites allowed to connect. Never empty.
+    /// Browser origins of chalkroom sites allowed to connect. Never empty.
     pub allowed_origins: Vec<String>,
     /// Sockets that have not paired yet (any website could open one).
     pub max_unauthenticated: usize,
@@ -47,9 +47,9 @@ impl Default for AgentConfig {
     }
 }
 
-/// Origins baked in at build time (`DCHAT_HOST_ORIGINS=https://a,https://b`).
+/// Origins baked in at build time (`CHALKROOM_HOST_ORIGINS=https://a,https://b`).
 pub fn built_in_origins() -> Vec<String> {
-    normalize_origins(option_env!("DCHAT_HOST_ORIGINS").unwrap_or("").split(','))
+    normalize_origins(option_env!("CHALKROOM_HOST_ORIGINS").unwrap_or("").split(','))
 }
 
 pub fn normalize_origins<'a>(origins: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -78,7 +78,7 @@ impl AgentConfig {
 }
 
 /// The origin (`scheme://host[:port]`) of what someone typed or pasted when asked which
-/// dchat site may connect: a bare host name (https assumed), a site address, or a whole
+/// chalkroom site may connect: a bare host name (https assumed), a site address, or a whole
 /// room link, whose path and fragment (with the room key) are dropped.
 pub fn origin_from_input(input: &str) -> Option<String> {
     let input = input.trim();
@@ -176,7 +176,7 @@ mod tests {
         assert_eq!(origin_from_input("chat.example.com").as_deref(), Some("https://chat.example.com"));
         assert_eq!(origin_from_input(" HTTPS://Chat.Example.com/ ").as_deref(), Some("https://chat.example.com"));
         assert_eq!(origin_from_input("http://127.0.0.1:3333/x?y=1").as_deref(), Some("http://127.0.0.1:3333"));
-        assert_eq!(origin_from_input("https://user.github.io/dchat/#room=x").as_deref(), Some("https://user.github.io"));
+        assert_eq!(origin_from_input("https://user.github.io/chalkroom/#room=x").as_deref(), Some("https://user.github.io"));
         assert_eq!(origin_from_input("https://[::1]:3333/").as_deref(), Some("https://[::1]:3333"));
         for bad in ["", "ftp://x.example", "https://", "https://a b", "https://evil@chat.example.com", "https://x:99999", "https://x:", "https://x:0"] {
             assert_eq!(origin_from_input(bad), None, "{bad}");

@@ -729,13 +729,13 @@ impl Gate {
     }
 }
 
-/// Test hook: `window.__dchatSameNetwork` (true or false) decides whether local addresses
+/// Test hook: `window.__chalkroomSameNetwork` (true or false) decides whether local addresses
 /// go to every member or to none, instead of comparing public addresses.
 fn same_network_hook() -> Option<bool> {
     #[cfg(feature = "e2e-hooks")]
     {
         window()
-            .and_then(|w| js_sys::Reflect::get(&w, &"__dchatSameNetwork".into()).ok())
+            .and_then(|w| js_sys::Reflect::get(&w, &"__chalkroomSameNetwork".into()).ok())
             .and_then(|v| v.as_bool())
     }
     #[cfg(not(feature = "e2e-hooks"))]

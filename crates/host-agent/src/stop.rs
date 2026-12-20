@@ -1,6 +1,6 @@
 //! The global stop shortcut: whoever sits at this computer can end remote control at any
 //! time, whichever window has focus. Windows and X11 only: Wayland desktops don't let an
-//! ordinary program watch keys globally (Enter in the terminal, Ctrl+C and Stop in dchat
+//! ordinary program watch keys globally (Enter in the terminal, Ctrl+C and Stop in chalkroom
 //! still work there).
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
@@ -26,7 +26,7 @@ pub fn watch(on_stop: impl Fn() + Send + Sync + 'static) -> Result<(), String> {
     }));
     let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
     std::thread::Builder::new()
-        .name("dchat-host-stop-shortcut".into())
+        .name("chalkroom-host-stop-shortcut".into())
         .spawn(move || {
             // The manager must live on the thread that runs its event loop (Windows).
             let manager = match GlobalHotKeyManager::new() {
