@@ -362,8 +362,12 @@ async fn send_frame(ws: &mut Ws, chan: u32, frame: Frame) {
 
 /// Next tunnel frame from the app (text messages are skipped); `None` on close or after 2 s.
 async fn recv_frame(ws: &mut Ws) -> Option<(u32, Frame)> {
+    recv_frame_within(ws, Duration::from_secs(2)).await
+}
+
+async fn recv_frame_within(ws: &mut Ws, patience: Duration) -> Option<(u32, Frame)> {
     loop {
-        match tokio::time::timeout(Duration::from_secs(2), ws.next()).await {
+        match tokio::time::timeout(patience, ws.next()).await {
             Ok(Some(Ok(Message::Binary(bytes)))) => return Frame::decode_agent(&bytes),
             Ok(Some(Ok(Message::Text(_) | Message::Ping(_) | Message::Pong(_)))) => continue,
             _ => return None,
@@ -434,7 +438,8 @@ async fn a_service_that_refuses_the_connection_closes_the_stream() {
     pair(&mut ws, "TEST0000").await;
     send(&mut ws, &TabToAgent::Forward { chan: 1, target: service.clone() }).await;
     send_frame(&mut ws, 1, Frame::open(3)).await;
-    assert_eq!(recv_frame(&mut ws).await, Some((1, Frame::close(3))));
+    // Windows tries a closed loopback port for about two seconds before it reports the refusal.
+    assert_eq!(recv_frame_within(&mut ws, Duration::from_secs(8)).await, Some((1, Frame::close(3))));
     assert_eq!(h.state.tunnels.open_streams(), 0);
 }
 
