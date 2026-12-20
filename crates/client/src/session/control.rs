@@ -2,11 +2,11 @@
 //!
 //! Sharer side: requests wait for an explicit click, `ControlState` decides who holds what,
 //! `InputGate` drops anything a member has no right to, and what passes goes to the local
-//! `dchat-host` app. Viewer side: requests, grants and sealed input packets over the two
+//! `chalkroom-host` app. Viewer side: requests, grants and sealed input packets over the two
 //! input channels of the direct link. Nothing is relayed and nothing is stored.
 //!
 //! What passes the gate goes through an `AgentPacer` on its way to the app: positions and
-//! controller states are coalesced to stay within dchat-host's message budget, while
+//! controller states are coalesced to stay within chalkroom-host's message budget, while
 //! clicks and keys go at once. Control never changes the shared video: its quality is the
 //! sharer's preset (`quality.rs`).
 
@@ -59,7 +59,7 @@ pub(super) struct Control {
 impl RoomSession {
     // ---- Sharer side ---------------------------------------------------------------------
 
-    /// Use (or stop using) the paired `dchat-host` app for remote control.
+    /// Use (or stop using) the paired `chalkroom-host` app for remote control.
     pub fn attach_agent(&self, link: Option<Rc<AgentLink>>) {
         if let Some(link) = &link {
             let s = self.clone();
@@ -306,7 +306,7 @@ impl RoomSession {
         let admitted = control.gate.borrow_mut().admit(from, lane, seq, events, &control.state.borrow());
         for ev in &admitted {
             if let InputEvent::Mode { mode } = ev {
-                // dchat-host needs the mode; the video stays on the sharer's preset.
+                // chalkroom-host needs the mode; the video stays on the sharer's preset.
                 control.modes.borrow_mut().insert(from.to_string(), *mode);
                 let rights = control.state.borrow().rights_of(from);
                 self.send_agent_control(from, rights);

@@ -17,7 +17,7 @@ test.afterAll(() => {
 
 /** A folder on disk for the test: `files` maps paths inside it to their content. */
 function makeFolder(name, files) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'dchat-folder-'));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), 'chalkroom-folder-'));
   made.push(base);
   const root = path.join(base, name);
   for (const [relative, content] of Object.entries(files)) {
@@ -163,7 +163,7 @@ test('a picture opens from its name, held in RAM; other files stay downloads', a
   const image = bo.page.locator('.media-viewer .media-viewer-image');
   await expect(image).toBeVisible({ timeout: 10000 });
   expect(await image.getAttribute('src')).toMatch(/^blob:/);
-  expect(await bo.page.evaluate(() => window.__dchatMedia.heldMedia())).toHaveLength(1);
+  expect(await bo.page.evaluate(() => window.__chalkroomMedia.heldMedia())).toHaveLength(1);
   // Esc closes the picture first, then the folder.
   await bo.page.keyboard.press('Escape');
   await expect(bo.page.locator('.media-viewer')).toHaveCount(0);
@@ -177,7 +177,7 @@ test('a folder picked as a live handle shows new and changed files', async ({ br
   const ana = await newMember(browser, 'Ana');
   const bo = await newMember(browser, 'Bo');
   // Chromium's folder picker can't be driven from a test: it hands over a directory of the
-  // origin-private file system instead (test only; dchat itself stores nothing).
+  // origin-private file system instead (test only; chalkroom itself stores nothing).
   await ana.context.addInitScript(() => {
     window.showDirectoryPicker = async () => {
       const root = await navigator.storage.getDirectory();
@@ -261,7 +261,7 @@ test('a dropped folder is staged as one folder, next to dropped files', async ({
 
 test('a folder stays browsable after the link is rotated, and goes with its sharer', async ({ browser }) => {
   const { members: [ana, bo] } = await room(browser, ['Ana', 'Bo']);
-  await bo.page.evaluate(() => window.__dchat.awayGraceMs(3000));
+  await bo.page.evaluate(() => window.__chalkroom.awayGraceMs(3000));
   await shareFolder(bo.page, makeFolder('Docs', { 'a.txt': 'kept across the move' }));
   await expect(ana.page.locator('.folder-card')).toContainText('Docs', { timeout: 10000 });
 
@@ -270,7 +270,7 @@ test('a folder stays browsable after the link is rotated, and goes with its shar
   await expect(ana.page.locator('.system-notice', { hasText: 'new link' })).toBeVisible({ timeout: 20000 });
   for (const m of [ana, bo]) await expectDirectMesh(m.page, ['Ana', 'Bo'], m === ana ? 'Ana' : 'Bo');
 
-  await ana.page.evaluate(() => window.__dchat.awayGraceMs(3000));
+  await ana.page.evaluate(() => window.__chalkroom.awayGraceMs(3000));
   await ana.page.locator('.folder-card .folder-browse-btn').click();
   await expect.poll(() => entryNames(ana.page)).toEqual(['a.txt']);
   expect((await downloadVia(ana.page, entry(ana.page, 'a.txt'))).text).toBe('kept across the move');

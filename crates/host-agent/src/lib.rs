@@ -1,5 +1,5 @@
-//! dchat-host: lets the members you allow in dchat control this computer's mouse, keyboard
-//! and game controllers while you share your screen. Your dchat tab connects to it over
+//! chalkroom-host: lets the members you allow in chalkroom control this computer's mouse, keyboard
+//! and game controllers while you share your screen. Your chalkroom tab connects to it over
 //! `ws://127.0.0.1` after you type the code it shows; it injects only what the tab forwards
 //! from members you granted control, and releases everything when control ends. It can also
 //! forward the services it was started with (`--forward`) to members the user allows, and

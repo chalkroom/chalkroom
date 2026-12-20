@@ -1017,7 +1017,7 @@ impl RoomSession {
 
     /// The whole file is in RAM. On iOS it waits for a tap on Save: the share sheet needs
     /// that tap, and a download started unasked opens the file in another app, which
-    /// suspends dchat and drops it from the room. Elsewhere the browser saves it right away.
+    /// suspends chalkroom and drops it from the room. Elsewhere the browser saves it right away.
     /// `verified`: the bytes match the card's hash, so we may serve them too.
     fn finish_in_memory(&self, file_id: &str, mut done: Download, summary: DownloadSummary, verified: bool) {
         let Ok(blob) = done.fold() else {
@@ -1682,7 +1682,7 @@ pub enum SaveStart {
 }
 
 /// Hand a finished file to the person: the share sheet (Save to Files, AirDrop, …) opens
-/// over dchat. Call it straight from the tap, which the share sheet requires.
+/// over chalkroom. Call it straight from the tap, which the share sheet requires.
 pub fn start_save(file: &web_sys::File) -> SaveStart {
     let Some(win) = window() else {
         return SaveStart::Failed;

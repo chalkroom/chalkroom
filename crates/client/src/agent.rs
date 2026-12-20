@@ -1,4 +1,4 @@
-//! The link to `dchat-host`, the companion app that injects remote-control input on this
+//! The link to `chalkroom-host`, the companion app that injects remote-control input on this
 //! computer. It lives at the app level, so pairing survives a room moving to a new link.
 //! Only opened when the user clicks Connect, never on page load. The pairing code and the
 //! session token stay in RAM.

@@ -1,5 +1,5 @@
 # The captions worker's dependencies (candle → rand 0.9 → getrandom 0.3) only build for the
 # browser with this backend chosen; `simd128` is what makes speech-to-text usable in wasm
-# (every browser dchat supports has it).
+# (every browser chalkroom supports has it).
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="wasm_js"', "-C", "target-feature=+simd128"]

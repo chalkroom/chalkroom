@@ -1,11 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="112" fill="#0a0f1d"/>
-  <g id="glyph" transform="translate(0 -12)">
-    <rect x="96" y="108" width="320" height="232" rx="56" fill="#10b981"/>
-    <path d="M150 316 L132 404 L238 336 Z" fill="#10b981"/>
-    <path d="M220 224 V198 a36 36 0 0 1 72 0 V224" fill="none" stroke="#0a0f1d" stroke-width="22"/>
-    <rect x="200" y="216" width="112" height="84" rx="16" fill="#0a0f1d"/>
-    <circle cx="256" cy="252" r="12" fill="#10b981"/>
-    <rect x="250" y="256" width="12" height="26" rx="4" fill="#10b981"/>
+  <rect width="512" height="512" rx="112" fill="#8a6a45"/>
+  <rect x="34" y="34" width="444" height="444" rx="82" fill="#1f2b26"/>
+  <g transform="translate(0 -14)">
+    <path d="M150 150 H362 a40 40 0 0 1 40 40 V290 a40 40 0 0 1 -40 40 H250 L176 392 V330 H150 a40 40 0 0 1 -40 -40 V190 a40 40 0 0 1 40 -40 Z" fill="none" stroke="#f3f1e7" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="196" cy="240" r="16" fill="#8fd6ab"/>
+    <circle cx="256" cy="240" r="16" fill="#f2d98a"/>
+    <circle cx="316" cy="240" r="16" fill="#9fd0e6"/>
   </g>
 </svg>

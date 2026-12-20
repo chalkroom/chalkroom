@@ -32,7 +32,7 @@ const FLUSH_TIMEOUT_MS: i32 = 500;
 /// the microphone to mono and posts blocks of 2048 samples (about 43 ms); any message from
 /// the page makes it post what it still holds, then "end", and stop.
 const TAP_JS: &str = r#"
-class DchatVoiceTap extends AudioWorkletProcessor {
+class ChalkroomVoiceTap extends AudioWorkletProcessor {
   constructor() {
     super();
     this.block = new Float32Array(2048);
@@ -64,9 +64,9 @@ class DchatVoiceTap extends AudioWorkletProcessor {
     return true;
   }
 }
-registerProcessor("dchat-voice-tap", DchatVoiceTap);
+registerProcessor("chalkroom-voice-tap", ChalkroomVoiceTap);
 "#;
-pub const TAP_NAME: &str = "dchat-voice-tap";
+pub const TAP_NAME: &str = "chalkroom-voice-tap";
 
 /// Load the tap into `ctx`'s audio thread (also used by live captions).
 pub async fn add_tap_module(ctx: &AudioContext) -> Result<(), JsValue> {

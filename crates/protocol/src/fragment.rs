@@ -26,7 +26,7 @@ impl FragmentParams {
         Self { pairs }
     }
 
-    /// The room in a pasted or launched dchat link: everything after the first `#`, from any
+    /// The room in a pasted or launched chalkroom link: everything after the first `#`, from any
     /// site's link or a bare `#room=..&key=..`. Only the fragment is kept (the room lives
     /// entirely in it); `None` unless it names a room with a valid key.
     pub fn from_link(link: &str) -> Option<Self> {
@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn test_from_link_keeps_only_the_fragment() {
-        let link = format!("https://mirror.example/dchat/?q=1#room=r1&key={KEY}&relays=nostr&pw=salt&admsk=ab&future=1");
+        let link = format!("https://mirror.example/chalkroom/?q=1#room=r1&key={KEY}&relays=nostr&pw=salt&admsk=ab&future=1");
         let params = FragmentParams::from_link(&link).unwrap();
         assert_eq!(params.to_hash(), format!("#room=r1&key={KEY}&relays=nostr&pw=salt&admsk=ab&future=1"));
         let bare = FragmentParams::from_link(&format!("  #room=r1&key={KEY}\n")).unwrap();
@@ -130,7 +130,7 @@ mod tests {
     #[test]
     fn test_from_link_rejects_links_without_a_room() {
         assert_eq!(FragmentParams::from_link(""), None);
-        assert_eq!(FragmentParams::from_link("https://dchat.example/"), None);
+        assert_eq!(FragmentParams::from_link("https://chalkroom.example/"), None);
         assert_eq!(FragmentParams::from_link(&format!("room=r1&key={KEY}")), None);
         assert_eq!(FragmentParams::from_link(&format!("#key={KEY}")), None);
         assert_eq!(FragmentParams::from_link("#room=r1"), None);

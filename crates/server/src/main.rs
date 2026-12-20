@@ -69,7 +69,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nest_service(
             "/nostr",
             relay::router(relay::RelayConfig {
-                name: "dchat dev relay".into(),
+                name: "chalkroom dev relay".into(),
                 ..relay::RelayConfig::default()
             }),
         )
@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let scheme = if args.http { "http" } else { "https" };
 
     println!("\n{}", "=".repeat(68));
-    println!("  🔒 dchat - Ephemeral Zero-Knowledge P2P Chat Server");
+    println!("  🔒 chalkroom - Ephemeral Zero-Knowledge P2P Chat Server");
     println!("{}", "=".repeat(68));
     println!("  Mode:         {}", if args.http { "HTTP" } else { "HTTPS (Self-Signed Dev TLS)" });
     println!("  Localhost:    {}://localhost:{}", scheme, args.port);

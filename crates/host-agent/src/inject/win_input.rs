@@ -1,4 +1,4 @@
-//! What dchat-host hands to Windows' `SendInput`, built as plain data so it is unit-tested
+//! What chalkroom-host hands to Windows' `SendInput`, built as plain data so it is unit-tested
 //! on every platform. Flag values are the Win32 constants.
 
 use crate::keymap;

@@ -1,7 +1,7 @@
-# Publish dchat-host downloads: push a tag like `host-v0.1.0` (or run manually with one).
-# Optional repository variable DCHAT_HOST_ORIGINS bakes your dchat site(s) into the
+# Publish chalkroom-host downloads: push a tag like `host-v0.1.0` (or run manually with one).
+# Optional repository variable CHALKROOM_HOST_ORIGINS bakes your chalkroom site(s) into the
 # binaries, so users don't need --allow-origin.
-name: dchat-host release
+name: chalkroom-host release
 
 on:
   push:
@@ -44,17 +44,17 @@ jobs:
 
       - name: Build (static)
         env:
-          DCHAT_HOST_ORIGINS: ${{ vars.DCHAT_HOST_ORIGINS }}
+          CHALKROOM_HOST_ORIGINS: ${{ vars.CHALKROOM_HOST_ORIGINS }}
           RUSTFLAGS: ${{ matrix.os == 'windows-latest' && '-C target-feature=+crt-static' || '' }}
         run: cargo build -p host-agent --release --locked --target ${{ matrix.target }}
 
       - name: Package (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          dir="dchat-host-${TAG#host-v}-${{ matrix.name }}"
+          dir="chalkroom-host-${TAG#host-v}-${{ matrix.name }}"
           mkdir "$dir"
-          cp target/${{ matrix.target }}/release/dchat-host "$dir/"
-          cp crates/host-agent/dist/60-dchat-host.rules crates/host-agent/dist/uinput.conf crates/host-agent/dist/README.txt "$dir/"
+          cp target/${{ matrix.target }}/release/chalkroom-host "$dir/"
+          cp crates/host-agent/dist/60-chalkroom-host.rules crates/host-agent/dist/uinput.conf crates/host-agent/dist/README.txt "$dir/"
           install -m 0755 crates/host-agent/dist/install.sh "$dir/install.sh"
           tar -czf "$dir.tar.gz" "$dir"
 
@@ -62,9 +62,9 @@ jobs:
         if: matrix.os == 'windows-latest'
         shell: pwsh
         run: |
-          $dir = "dchat-host-$($env:TAG -replace '^host-v','')-${{ matrix.name }}"
+          $dir = "chalkroom-host-$($env:TAG -replace '^host-v','')-${{ matrix.name }}"
           New-Item -ItemType Directory $dir | Out-Null
-          Copy-Item target/${{ matrix.target }}/release/dchat-host.exe $dir/
+          Copy-Item target/${{ matrix.target }}/release/chalkroom-host.exe $dir/
           Copy-Item crates/host-agent/dist/README.txt $dir/
           Compress-Archive -Path $dir -DestinationPath "$dir.zip"
 
@@ -72,8 +72,8 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: |
-            dchat-host-*.tar.gz
-            dchat-host-*.zip
+            chalkroom-host-*.tar.gz
+            chalkroom-host-*.zip
           if-no-files-found: error
 
   publish:
@@ -86,12 +86,12 @@ jobs:
         with:
           merge-multiple: true
       - name: Checksums
-        run: sha256sum dchat-host-*.tar.gz dchat-host-*.zip > SHA256SUMS && cat SHA256SUMS
+        run: sha256sum chalkroom-host-*.tar.gz chalkroom-host-*.zip > SHA256SUMS && cat SHA256SUMS
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$TAG" dchat-host-*.tar.gz dchat-host-*.zip SHA256SUMS \
-            --title "dchat-host ${TAG#host-v}" \
-            --notes "Companion app for dchat remote control. Download for your system, check it against SHA256SUMS, and see README.txt inside. Windows builds are not code-signed."
+          gh release create "$TAG" chalkroom-host-*.tar.gz chalkroom-host-*.zip SHA256SUMS \
+            --title "chalkroom-host ${TAG#host-v}" \
+            --notes "Companion app for chalkroom remote control. Download for your system, check it against SHA256SUMS, and see README.txt inside. Windows builds are not code-signed."

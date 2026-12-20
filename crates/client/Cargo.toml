@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [features]
-# Test-only `window.__dchat` probes for Playwright (see session.rs). Never in release builds.
+# Test-only `window.__chalkroom` probes for Playwright (see session.rs). Never in release builds.
 e2e-hooks = []
 
 [dependencies]

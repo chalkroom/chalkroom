@@ -1,5 +1,5 @@
-//! `dchat-host`: run it on the computer whose screen you share, then type its code into
-//! dchat's "Remote control" dialog.
+//! `chalkroom-host`: run it on the computer whose screen you share, then type its code into
+//! chalkroom's "Remote control" dialog.
 
 use clap::Parser;
 use host_agent::config::{built_in_origins, normalize_origins, origin_from_input, AgentConfig};
@@ -16,18 +16,18 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
-/// For the panic hook: release everything held even if dchat-host crashes.
+/// For the panic hook: release everything held even if chalkroom-host crashes.
 static ENGINE: OnceLock<EngineHandle> = OnceLock::new();
 
 #[derive(Parser, Debug)]
-#[command(version, about = "Let members you allow in dchat control this computer while you share your screen")]
+#[command(version, about = "Let members you allow in chalkroom control this computer while you share your screen")]
 struct Args {
-    /// Local port the dchat tab connects to (only 127.0.0.1 is ever listened on).
-    #[arg(long, default_value_t = DEFAULT_AGENT_PORT, env = "DCHAT_HOST_PORT")]
+    /// Local port the chalkroom tab connects to (only 127.0.0.1 is ever listened on).
+    #[arg(long, default_value_t = DEFAULT_AGENT_PORT, env = "CHALKROOM_HOST_PORT")]
     port: u16,
 
-    /// Address of a dchat site allowed to connect, e.g. https://chat.example.com (repeatable).
-    #[arg(long = "allow-origin", env = "DCHAT_HOST_ALLOWED_ORIGINS", value_delimiter = ',')]
+    /// Address of a chalkroom site allowed to connect, e.g. https://chat.example.com (repeatable).
+    #[arg(long = "allow-origin", env = "CHALKROOM_HOST_ALLOWED_ORIGINS", value_delimiter = ',')]
     allow_origins: Vec<String>,
 
     /// Which monitor is shared, by number from --list-monitors (when it can't be detected).
@@ -58,10 +58,10 @@ struct Args {
     #[arg(long, requires = "mock_injector", default_value_t = 4)]
     mock_pads: u8,
 
-    /// A service on this computer or network that members you allow in dchat may use, as
+    /// A service on this computer or network that members you allow in chalkroom may use, as
     /// [label=]host:port, e.g. ComfyUI=127.0.0.1:8188 (repeatable, up to 4). The room sees
-    /// the label, never the address. Nothing else can be reached through dchat-host.
-    #[arg(long = "forward", env = "DCHAT_HOST_FORWARD", value_delimiter = ',')]
+    /// the label, never the address. Nothing else can be reached through chalkroom-host.
+    #[arg(long = "forward", env = "CHALKROOM_HOST_FORWARD", value_delimiter = ',')]
     forward: Vec<String>,
 
     /// Don't register the global stop shortcut (Ctrl+Alt+Shift+Q).
@@ -108,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut origins = normalize_origins(origins.iter().map(String::as_str));
     if origins.is_empty() {
         if !interactive {
-            fatal("No dchat site is allowed to connect. Start with --allow-origin https://<your dchat site>.", 2, false);
+            fatal("No chalkroom site is allowed to connect. Start with --allow-origin https://<your chalkroom site>.", 2, false);
         }
         origins.push(ask_for_site());
     }
@@ -130,7 +130,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = match tokio::net::TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(err) => fatal(
-            &format!("Cannot listen on {addr}: {err}. Is dchat-host already running? (--port picks another port)"),
+            &format!("Cannot listen on {addr}: {err}. Is chalkroom-host already running? (--port picks another port)"),
             1,
             interactive,
         ),
@@ -149,21 +149,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }));
     let caps = agent.state.caps.clone();
 
-    println!("dchat-host {} · ws://{addr} · allowed: {}", env!("CARGO_PKG_VERSION"), origins.join(", "));
+    println!("chalkroom-host {} · ws://{addr} · allowed: {}", env!("CARGO_PKG_VERSION"), origins.join(", "));
     match &caps.mouse_keyboard_error {
         None => println!("Mouse and keyboard: ready"),
         Some(err) => println!("Mouse and keyboard: unavailable: {err}"),
     }
     #[cfg(windows)]
     if !args.mock_injector && !host_agent::inject::windows::is_elevated() {
-        println!("Note: windows of apps running as administrator can't be controlled unless dchat-host runs as administrator too.");
+        println!("Note: windows of apps running as administrator can't be controlled unless chalkroom-host runs as administrator too.");
     }
     match &caps.pads_error {
         None => println!("Controllers: up to {}", caps.pads),
         Some(err) => println!("Controllers: unavailable: {err}"),
     }
     for target in &forwards {
-        println!("Can forward: {} ({}), only to members you allow in dchat", target.label, target.addr);
+        println!("Can forward: {} ({}), only to members you allow in chalkroom", target.label, target.addr);
     }
     if !forwards.is_empty() {
         println!("Whoever you allow can do whatever that service allows. Nothing is shared until you share it in the room.");
@@ -182,7 +182,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ways.push("Enter here".to_string());
     }
     ways.push("Ctrl+C".to_string());
-    ways.push("Stop in dchat".to_string());
+    ways.push("Stop in chalkroom".to_string());
     println!("Stop remote control: {}", ways.join(", "));
     if let Err(why) = shortcut {
         println!("({} shortcut: {why})", stop::STOP_SHORTCUT);
@@ -212,7 +212,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     axum::serve(listener, router(agent.state.clone()))
         .with_graceful_shutdown(async move {
             shutdown_signal().await;
-            state.stop("dchat-host closed");
+            state.stop("chalkroom-host closed");
             engine.shutdown();
         })
         .await?;
@@ -223,8 +223,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// site's origin is kept; nothing typed is stored, and if someone pastes a whole room link
 /// anyway, its path and key are dropped and never printed.
 fn ask_for_site() -> String {
-    println!("Which dchat site may connect to this computer? Type its address, for example");
-    println!("https://chat.example.com, then press Enter. Only that site will be able to use dchat-host.");
+    println!("Which chalkroom site may connect to this computer? Type its address, for example");
+    println!("https://chat.example.com, then press Enter. Only that site will be able to use chalkroom-host.");
     loop {
         print!("> ");
         let _ = std::io::Write::flush(&mut std::io::stdout());
@@ -243,7 +243,7 @@ fn ask_for_site() -> String {
     }
 }
 
-/// Print why dchat-host can't run and exit. On Windows a double-clicked console window
+/// Print why chalkroom-host can't run and exit. On Windows a double-clicked console window
 /// would close at once, so it waits for Enter first.
 fn fatal(message: &str, code: i32, interactive: bool) -> ! {
     eprintln!("{message}");

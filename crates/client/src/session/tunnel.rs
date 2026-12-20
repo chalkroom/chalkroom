@@ -1,5 +1,5 @@
 //! Forwarded services (`protocol::tunnel`): a member lets others use a TCP service from
-//! their computer or network through the paired `dchat-host` apps.
+//! their computer or network through the paired `chalkroom-host` apps.
 //!
 //! Sharer side: only what the app was started with can be shared; `ServiceBoard` decides
 //! who is in (nobody without a click, unless the service is open to the room); each allowed

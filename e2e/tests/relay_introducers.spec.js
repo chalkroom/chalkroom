@@ -7,10 +7,10 @@ import {
 // everyone else joins them only while it has to. `relayState()` says who is on them.
 test.describe.configure({ timeout: 150000 });
 
-const relayState = (m) => m.page.evaluate(() => window.__dchat.relayState());
-const selfKey = (m) => m.page.evaluate(() => window.__dchat.selfPubkey());
-const block = (m, keys) => m.page.evaluate((ks) => ks.forEach((k) => window.__dchat.blockPeer(k)), keys);
-const unblock = (m, keys) => m.page.evaluate((ks) => ks.forEach((k) => window.__dchat.unblockPeer(k)), keys);
+const relayState = (m) => m.page.evaluate(() => window.__chalkroom.relayState());
+const selfKey = (m) => m.page.evaluate(() => window.__chalkroom.selfPubkey());
+const block = (m, keys) => m.page.evaluate((ks) => ks.forEach((k) => window.__chalkroom.blockPeer(k)), keys);
+const unblock = (m, keys) => m.page.evaluate((ks) => ks.forEach((k) => window.__chalkroom.unblockPeer(k)), keys);
 const onRelays = (members) => async () => (await Promise.all(members.map(relayState))).filter((s) => s.pool).length;
 
 /** Members join one at a time; returns them with their names, keys and the invite. */
@@ -135,7 +135,7 @@ test('a newcomer who cannot link with the introducers gets in through another me
 
   // Eve refuses links with both introducers, as if her NAT couldn't reach theirs.
   const eve = await newMember(browser, 'Eve');
-  await eve.context.addInitScript((keys) => { window.__dchatBlocked = keys; }, introducers.map((m) => m.key));
+  await eve.context.addInitScript((keys) => { window.__chalkroomBlocked = keys; }, introducers.map((m) => m.key));
   await joinRoom(eve.page, invite, 'Eve');
   // An introducer knocks: the other member joins the relays and links with Eve.
   await expect(memberRow(eve.page, helper.name)).toHaveAttribute('data-link', 'direct', { timeout: 90000 });
@@ -151,7 +151,7 @@ test('after a rekey with a member away, only the introducers keep listening on t
   const { members } = await room(browser, ['Ana', 'Bo', 'Cy', 'Dee']);
   await settled(members);
   const away = members[3];
-  await away.page.evaluate(() => window.__dchat.simulateFreeze());
+  await away.page.evaluate(() => window.__chalkroom.simulateFreeze());
   await expect(memberRow(members[0].page, 'Dee')).toHaveAttribute('data-link', 'away', { timeout: 20000 });
 
   members[0].page.once('dialog', (dialog) => dialog.accept());
@@ -167,7 +167,7 @@ test('after a rekey with a member away, only the introducers keep listening on t
   }
 
   // Dee comes back on the old link and is handed the new one.
-  await away.page.evaluate(() => window.__dchat.simulateResume(60000));
+  await away.page.evaluate(() => window.__chalkroom.simulateResume(60000));
   const roomOf = (m) => new URL(m.page.url()).hash.match(/room=([^&]+)/)[1];
   await expect.poll(() => roomOf(away), { timeout: 20000 }).toBe(roomOf(members[1]));
   await expectDirectMesh(away.page, ['Ana', 'Bo', 'Cy', 'Dee'], 'Dee');

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-/// Ephemeral kind for dchat WebRTC signaling payloads (NIP-16: 20000 <= kind < 30000).
+/// Ephemeral kind for chalkroom WebRTC signaling payloads (NIP-16: 20000 <= kind < 30000).
 /// Compliant Nostr relays drop these immediately and never store them to disk.
 pub const KIND_EPHEMERAL_SIGNAL: u64 = 20001;
 
@@ -261,7 +261,7 @@ impl NostrBurnerKey {
         Ok(hasher.finalize().into())
     }
 
-    /// BIP-340 sign an arbitrary dchat message (domain-separated, see `message_digest`).
+    /// BIP-340 sign an arbitrary chalkroom message (domain-separated, see `message_digest`).
     pub fn sign_message(&self, msg: &[u8]) -> Result<String, NostrError> {
         Ok(hex::encode(self.sign_raw_32(&message_digest(msg))?.to_bytes()))
     }
@@ -305,7 +305,7 @@ impl NostrBurnerKey {
     }
 }
 
-/// Digest signed by `sign_message`; the prefix keeps dchat message signatures from ever
+/// Digest signed by `sign_message`; the prefix keeps chalkroom message signatures from ever
 /// being valid as signatures over a Nostr event id (or vice versa).
 fn message_digest(msg: &[u8]) -> [u8; 32] {
     let mut hasher = Sha256::new();

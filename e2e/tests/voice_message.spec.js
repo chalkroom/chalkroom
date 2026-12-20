@@ -121,7 +121,7 @@ test('hold to record: release reviews, slide left cancels, slide up locks; Disca
 
 test('recording stops by itself at the maximum length and goes to the review', async ({ browser }) => {
   const [ana, bo] = await twoMembers(browser);
-  await ana.page.evaluate(() => window.__dchatMedia.recordCapMs(1500));
+  await ana.page.evaluate(() => window.__chalkroomMedia.recordCapMs(1500));
   await record(ana.page).click();
   await expect(ana.page.locator('.recorder-review')).toBeVisible({ timeout: 10000 });
   await expect(ana.page.locator('.recorder-review .voice-time')).toHaveText(/^0:0[12]$/);

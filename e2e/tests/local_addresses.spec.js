@@ -3,8 +3,8 @@ import { test, expect } from '@playwright/test';
 import { addInitScripts, createRoom, expectDirectMesh, inviteFrom, joinRoom, newMember, sendMessage } from './helpers.js';
 
 // Once a page may use the microphone or camera, browsers stop masking host candidates, so
-// dchat keeps local network addresses (192.168.x, 10.x, fc00::/7…) for members on the same
-// network only. `window.__dchatSameNetwork` (e2e builds) forces that decision.
+// chalkroom keeps local network addresses (192.168.x, 10.x, fc00::/7…) for members on the same
+// network only. `window.__chalkroomSameNetwork` (e2e builds) forces that decision.
 const LOCAL = /(^|[^\d.])(10\.\d+\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|169\.254\.\d+\.\d+|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d+\.\d+|f[cd][0-9a-f]{2}:[0-9a-f:]*|fe80:[0-9a-f:]*)/i;
 
 /** Everything a page learned of the other side's addresses: candidates given and remote SDP. */
@@ -22,7 +22,7 @@ test.describe('with a TURN server', () => {
       relayIps: ['127.0.0.1'],
       listeningPort: TURN_PORT,
       authMech: 'long-term',
-      credentials: { dchat: 'test-secret' },
+      credentials: { chalkroom: 'test-secret' },
       debugLevel: 'OFF',
     });
     turn.start();
@@ -34,9 +34,9 @@ test.describe('with a TURN server', () => {
     const ana = await newMember(browser, 'Ana');
     const bo = await newMember(browser, 'Bo');
     for (const m of [ana, bo]) {
-      await addInitScripts(m, [() => { window.__dchatSameNetwork = false; }]);
+      await addInitScripts(m, [() => { window.__chalkroomSameNetwork = false; }]);
       await m.context.route('**/ice-servers', (route) => route.fulfill({
-        json: { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'dchat', credential: 'test-secret' }] },
+        json: { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'chalkroom', credential: 'test-secret' }] },
       }));
     }
     const invite = inviteFrom(await createRoom(ana.page, { name: 'Ana' }));

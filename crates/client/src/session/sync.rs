@@ -265,7 +265,7 @@ impl RoomSession {
         });
     }
 
-    /// `window.__dchat` probes for the history specs (e2e builds only).
+    /// `window.__chalkroom` probes for the history specs (e2e builds only).
     #[cfg(feature = "e2e-hooks")]
     pub(super) fn install_sync_hooks(&self, hooks: &js_sys::Object) {
         use wasm_bindgen::closure::Closure;

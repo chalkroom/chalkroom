@@ -1,5 +1,5 @@
 //! Forwarded services: a member lets others use a TCP service that runs on their computer
-//! or network (a web UI on some port) through dchat. Both ends run `dchat-host`: the
+//! or network (a web UI on some port) through chalkroom. Both ends run `chalkroom-host`: the
 //! sharer's connects to the service, the viewer's listens on `127.0.0.1` for the viewer's
 //! own browser or client. In between, each TCP connection is a *stream* of frames carried
 //! over the two members' direct link (the `tunnel` data channel, sealed with the room key)
@@ -164,7 +164,7 @@ impl Frame {
         Some((*service & !TO_VIEWER, *service & TO_VIEWER != 0, Self::decode(rest)?))
     }
 
-    /// Between a tab and its dchat-host (a binary WebSocket message): `[chan u32][frame]`.
+    /// Between a tab and its chalkroom-host (a binary WebSocket message): `[chan u32][frame]`.
     /// The tab picks `chan` when it asks the app to forward or listen.
     pub fn encode_agent(&self, chan: u32) -> Vec<u8> {
         let mut out = Vec::with_capacity(9 + self.payload.len());

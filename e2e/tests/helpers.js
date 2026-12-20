@@ -551,7 +551,7 @@ export const CANVAS_SCREEN = ({ surface }) => {
   };
 };
 
-/** The recording dchat-host started by playwright.config.js. */
+/** The recording chalkroom-host started by playwright.config.js. */
 export const AGENT = { port: 7499, code: 'TEST-0000' };
 
 export async function agentEvents() {

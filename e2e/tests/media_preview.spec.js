@@ -63,8 +63,8 @@ async function shareMedia(page, files, caption) {
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
 }
 
-const heldMedia = (page) => page.evaluate(() => window.__dchatMedia.heldMedia());
-const requestsSent = (page) => page.evaluate(() => window.__dchat.fileRequestsSent());
+const heldMedia = (page) => page.evaluate(() => window.__chalkroomMedia.heldMedia());
+const requestsSent = (page) => page.evaluate(() => window.__chalkroom.fileRequestsSent());
 const imageShown = (img) => img.evaluate((el) => el.complete && el.naturalWidth > 0);
 
 /** Click the card's Download and return the saved bytes (no save picker: a browser download). */
@@ -166,12 +166,12 @@ test('media past 16 MB waits for a tap; video plays inline and a reaction does n
   expect(await requestsSent(bo.page)).toBe(1);
 
   // While it loads: the same numbers as any file card (progress, speed, connections, Cancel).
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(10));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(10));
   await huge.locator('.media-load-btn').click();
   await expect(huge.locator('.file-progress-label')).toContainText(/Downloading: \d+% \(.+\/s/, { timeout: 15000 });
   await expect(huge.locator('.file-cancel-btn')).toBeVisible();
   await expect(huge.locator('.media-progress-label')).toHaveText(/^\d+%$/);
-  await ana.page.evaluate(() => window.__dchat.throttleUploads(0));
+  await ana.page.evaluate(() => window.__chalkroom.throttleUploads(0));
   await expect(huge.locator('.media-image')).toBeVisible({ timeout: 60000 });
   await expect.poll(() => imageShown(huge.locator('.media-image'))).toBe(true);
   // Done: size, time and average speed, as on any file card.
@@ -252,7 +252,7 @@ test('past the memory budget the least recently viewed goes back to its thumbnai
   const [ana, bo] = await twoMembers(browser);
   const first = await picture(ana.page, { width: 400, height: 300, type: 'image/jpeg', noise: true, color: '#f00' });
   const second = await picture(ana.page, { width: 400, height: 300, type: 'image/jpeg', noise: true, color: '#0f0' });
-  await bo.page.evaluate((bytes) => window.__dchatMedia.mediaBudget(bytes), Math.max(first.length, second.length) + 1000);
+  await bo.page.evaluate((bytes) => window.__chalkroomMedia.mediaBudget(bytes), Math.max(first.length, second.length) + 1000);
 
   await shareMedia(ana.page, [{ name: 'first.jpg', mimeType: 'image/jpeg', buffer: first }]);
   const one = bo.page.locator('.media-card', { hasText: 'first.jpg' });
@@ -280,7 +280,7 @@ test('a late joiner gets the picture from a member who viewed it, after the send
   await expect(bo.page.locator('.media-card .media-image')).toBeVisible({ timeout: 15000 });
   const invite = inviteFrom(ana.page.url());
   // Gone without a word: away first, left once the grace (shortened here) runs out.
-  await bo.page.evaluate(() => window.__dchat.awayGraceMs(2000));
+  await bo.page.evaluate(() => window.__chalkroom.awayGraceMs(2000));
   await ana.context.close();
   await expect(bo.page.locator('.member-row')).toHaveCount(1, { timeout: 30000 });
 

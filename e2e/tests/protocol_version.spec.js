@@ -7,7 +7,7 @@ test('members on different protocol versions never link; the older one is asked 
   const bo = await newMember(browser, 'Bo');
   const cy = await newMember(browser, 'Cy');
   // Bo runs a newer protocol version (e2e builds read this before the app starts).
-  await bo.context.addInitScript(() => { window.__dchatProtocolVersion = 999; });
+  await bo.context.addInitScript(() => { window.__chalkroomProtocolVersion = 999; });
 
   const adminUrl = await createRoom(ana.page, { name: 'Ana' });
   const invite = inviteFrom(adminUrl);
@@ -43,11 +43,11 @@ test('members on standby, off the relays, still hear about a newer version from 
   for (const [i, m] of members.slice(1).entries()) await joinRoom(m.page, invite, names[i + 1]);
   for (const [i, m] of members.entries()) await expectDirectMesh(m.page, names, names[i]);
   // Only the two introducers stay on the relays.
-  const onRelays = async () => (await Promise.all(members.map((m) => m.page.evaluate(() => window.__dchat.relayState().pool)))).filter(Boolean).length;
+  const onRelays = async () => (await Promise.all(members.map((m) => m.page.evaluate(() => window.__chalkroom.relayState().pool)))).filter(Boolean).length;
   await expect.poll(onRelays, { timeout: 30000 }).toBe(2);
 
   const newer = await newMember(browser, 'Dee');
-  await newer.context.addInitScript(() => { window.__dchatProtocolVersion = 999; });
+  await newer.context.addInitScript(() => { window.__chalkroomProtocolVersion = 999; });
   await joinRoom(newer.page, invite, 'Dee');
   for (const m of members) await expect(m.page.locator('#update-banner')).toBeVisible({ timeout: 20000 });
   await expect(newer.page.locator('.member-row')).toHaveCount(1);

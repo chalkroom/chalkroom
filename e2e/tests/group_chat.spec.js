@@ -110,10 +110,10 @@ test('members without a direct link still exchange text through a mutual member'
   await expectDirectMesh(cy.page, ['Ana', 'Bo', 'Cy'], 'Cy');
 
   // Simulate a NAT pair that cannot connect: Ana and Cy refuse a direct link.
-  const anaKey = await ana.page.evaluate(() => window.__dchat.selfPubkey());
-  const cyKey = await cy.page.evaluate(() => window.__dchat.selfPubkey());
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.blockPeer(pk), anaKey);
+  const anaKey = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
+  const cyKey = await cy.page.evaluate(() => window.__chalkroom.selfPubkey());
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), anaKey);
 
   await expect(memberRow(ana.page, 'Cy')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   await expect(memberRow(ana.page, 'Cy').locator('.member-link')).toHaveText('via Bo');

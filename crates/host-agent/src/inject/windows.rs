@@ -1,6 +1,6 @@
 //! Windows: `SendInput` with scan codes (key positions) and absolute positions over the
 //! whole virtual desktop. Windows can't be controlled while UAC or the lock screen is up,
-//! and windows of elevated apps only when dchat-host runs as administrator too.
+//! and windows of elevated apps only when chalkroom-host runs as administrator too.
 
 use super::win_input::{self, WinInput};
 use super::{Caps, Injector};
@@ -15,7 +15,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 /// Where to get the driver for virtual controllers.
-const VIGEM_HELP: &str = "controllers need the ViGEmBus driver: install it from https://github.com/nefarius/ViGEmBus/releases, then restart dchat-host";
+const VIGEM_HELP: &str = "controllers need the ViGEmBus driver: install it from https://github.com/nefarius/ViGEmBus/releases, then restart chalkroom-host";
 
 pub struct SendInputInjector {
     pending: Vec<WinInput>,
@@ -152,7 +152,7 @@ pub fn use_physical_pixels() {
     }
 }
 
-/// Whether dchat-host runs as administrator (only then can it control elevated windows).
+/// Whether chalkroom-host runs as administrator (only then can it control elevated windows).
 pub fn is_elevated() -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
     use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};

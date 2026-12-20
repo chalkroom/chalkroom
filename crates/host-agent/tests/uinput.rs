@@ -9,7 +9,7 @@ use protocol::{DomCode, MouseButton, PointerMode};
 #[test]
 fn creates_devices_and_injects_when_uinput_is_available() {
     if std::fs::OpenOptions::new().write(true).open("/dev/uinput").is_err() {
-        eprintln!("skipped: /dev/uinput is not writable here (install dist/60-dchat-host.rules)");
+        eprintln!("skipped: /dev/uinput is not writable here (install dist/60-chalkroom-host.rules)");
         return;
     }
     let mut injector = UinputInjector::new();

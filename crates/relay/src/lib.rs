@@ -1,7 +1,7 @@
-//! dchat-relay: a minimal, RAM-only Nostr relay for dchat signaling.
+//! chalkroom-relay: a minimal, RAM-only Nostr relay for chalkroom signaling.
 //!
 //! It forwards ephemeral, signed, room-key-encrypted handshake events (kind 20001) between
-//! members of the same room topic and stores nothing. Used by the `dchat-relay` binary for
+//! members of the same room topic and stores nothing. Used by the `chalkroom-relay` binary for
 //! production and by the dev server at `/nostr`.
 
 mod connection;
@@ -79,12 +79,12 @@ fn info_document(cfg: &RelayConfig, headers: &HeaderMap) -> Response {
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.contains("application/nostr+json"));
     if !wants_info {
-        return "dchat-relay: connect with a Nostr client over WebSocket\n".into_response();
+        return "chalkroom-relay: connect with a Nostr client over WebSocket\n".into_response();
     }
     let body = serde_json::json!({
         "name": cfg.name,
-        "description": "RAM-only relay for dchat signaling: ephemeral events only, nothing stored.",
-        "software": "dchat-relay",
+        "description": "RAM-only relay for chalkroom signaling: ephemeral events only, nothing stored.",
+        "software": "chalkroom-relay",
         "version": env!("CARGO_PKG_VERSION"),
         "supported_nips": [1, 11, 16],
         "limitation": {

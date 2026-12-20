@@ -2,7 +2,7 @@
 name = "captions"
 version = "0.1.0"
 edition = "2021"
-description = "Local captions for dchat: Whisper speech-to-text run inside the tab (a Web Worker), never on a server"
+description = "Local captions for chalkroom: Whisper speech-to-text run inside the tab (a Web Worker), never on a server"
 
 [features]
 # Nothing here: Trunk passes the page's `--features e2e-hooks` to every crate it builds.

@@ -10,8 +10,8 @@ use web_sys::window;
 
 /// Where index.html keeps Chromium's `beforeinstallprompt` event (it can fire before the
 /// wasm has loaded), and the window event it raises when that changes.
-const INSTALL_PROMPT: &str = "dchatInstallPrompt";
-const INSTALL_CHANGED: &str = "dchat-installable";
+const INSTALL_PROMPT: &str = "chalkroomInstallPrompt";
+const INSTALL_CHANGED: &str = "chalkroom-installable";
 
 fn get(target: &JsValue, name: &str) -> JsValue {
     js_sys::Reflect::get(target, &name.into()).unwrap_or(JsValue::UNDEFINED)
@@ -106,7 +106,7 @@ fn apple_webkit(user_agent: &str, touch_points: i32) -> bool {
 }
 
 /// Show `count` on the installed app's icon, or no badge at 0. Ignored where unsupported or
-/// refused (iOS wants the notification permission, which dchat never asks for).
+/// refused (iOS wants the notification permission, which chalkroom never asks for).
 pub fn set_badge(count: usize) {
     let Some(win) = window() else {
         return;

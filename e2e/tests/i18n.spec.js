@@ -7,7 +7,7 @@ test('UI localization, dynamic language switching, RTL for Arabic, and zero pers
 
   // 1. Open app and verify default English localization and LTR direction
   await page.goto('/');
-  await page.waitForSelector('text=🔒 dchat');
+  await page.waitForSelector('text=chalkroom');
   await expect(page.locator('.lobby-card h2')).toContainText('Create a private room');
   await page.locator('#create-room-btn').click();
 

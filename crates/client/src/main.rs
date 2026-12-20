@@ -109,13 +109,13 @@ fn App() -> impl IntoView {
     let (join_muted, set_join_muted) = signal(false);
     let (typing_on, set_typing_on) = signal(true);
     // Relay choice: what the link already says, else public; a deployment can pre-fill its
-    // own relay address at build time (DCHAT_RELAY_URL).
+    // own relay address at build time (CHALKROOM_RELAY_URL).
     let initial_relays = fragment_relay_choice();
     let (relay_mode, set_relay_mode) = signal(initial_relays.as_ref().map_or(RelayMode::Public, |c| c.0));
     let (relay_input, set_relay_input) = signal(
         initial_relays
             .map(|c| c.1)
-            .unwrap_or_else(|| option_env!("DCHAT_RELAY_URL").unwrap_or_default().to_string()),
+            .unwrap_or_else(|| option_env!("CHALKROOM_RELAY_URL").unwrap_or_default().to_string()),
     );
     // The custom relay URLs, or `None` while what was typed isn't usable.
     let custom_relays = Memo::new(move |_| {
@@ -157,7 +157,7 @@ fn App() -> impl IntoView {
     let apple_install_hint = pwa::apple_install_hint();
     let (install_offered, set_install_offered) = signal(pwa::install_available());
     pwa::on_install_change(move || set_install_offered.set(pwa::install_available()));
-    // "Join with a link" in the lobby: any dchat site's link, of which only the fragment is used.
+    // "Join with a link" in the lobby: any chalkroom site's link, of which only the fragment is used.
     let (join_link_input, set_join_link_input) = signal(String::new());
     let (join_link_invalid, set_join_link_invalid) = signal(false);
     let join_with_link = move || match FragmentParams::from_link(&join_link_input.get_untracked()) {
@@ -165,7 +165,7 @@ fn App() -> impl IntoView {
         None => set_join_link_invalid.set(true),
     };
 
-    // Remote control: the paired dchat-host app (app level: it survives a room rekey) and
+    // Remote control: the paired chalkroom-host app (app level: it survives a room rekey) and
     // which shared screen this tab is controlling right now.
     let (control, set_control) = signal(ControlUi::default());
     let (services, set_services) = signal(state::ServicesUi::default());
@@ -2109,7 +2109,7 @@ fn App() -> impl IntoView {
                             {move || t(lang.get(), "hide_my_ip_badge")}
                         </span>
                     })}
-                    // Services forwarded through dchat-host. With nothing shared and nothing to
+                    // Services forwarded through chalkroom-host. With nothing shared and nothing to
                     // share, small screens hide it (phones can't run the app).
                     <button
                         id="services-btn"
@@ -2628,8 +2628,8 @@ fn App() -> impl IntoView {
         <div id="app" on:click=move |_| media::resume_remote_audio()>
             <header>
                 <div class="brand">
-                    <span>"🔒 dchat"</span>
-                    <span class="brand-badge">"RAM-Only"</span>
+                    <img class="brand-icon" src="icons/icon.svg" alt="" />
+                    <span>"chalkroom"</span>
                 </div>
                 <div class="header-actions">
                     <select
@@ -4449,7 +4449,7 @@ fn main() {
     mount_to_body(|| view! { <App/> });
 }
 
-/// Test-only probes for media (`window.__dchatMedia`): the RAM budget, the recording cap,
+/// Test-only probes for media (`window.__chalkroomMedia`): the RAM budget, the recording cap,
 /// and which files are held. Never in release builds.
 #[cfg(feature = "e2e-hooks")]
 fn install_media_hooks(held: RwSignal<HeldMedia>, recorder: Recorder) {
@@ -4471,5 +4471,5 @@ fn install_media_hooks(held: RwSignal<HeldMedia>, recorder: Recorder) {
     let cap = Closure::wrap(Box::new(move |ms: f64| recorder.set_cap_ms(ms)) as Box<dyn Fn(f64)>);
     let _ = js_sys::Reflect::set(&hooks, &"recordCapMs".into(), cap.as_ref());
     cap.forget();
-    let _ = js_sys::Reflect::set(&win, &"__dchatMedia".into(), &hooks);
+    let _ = js_sys::Reflect::set(&win, &"__chalkroomMedia".into(), &hooks);
 }

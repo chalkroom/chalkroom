@@ -43,10 +43,10 @@ test('the mesh map draws every member and link, and follows the room as it chang
   await expect(ana.page.locator('.mesh-detail')).toHaveText('Tap a member to highlight their links.');
 
   // A pair that can't connect: the link disappears from everyone's map, Cy is reached through Bo.
-  const anaKey = await ana.page.evaluate(() => window.__dchat.selfPubkey());
-  const cyKey = await cy.page.evaluate(() => window.__dchat.selfPubkey());
-  await ana.page.evaluate((pk) => window.__dchat.blockPeer(pk), cyKey);
-  await cy.page.evaluate((pk) => window.__dchat.blockPeer(pk), anaKey);
+  const anaKey = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
+  const cyKey = await cy.page.evaluate(() => window.__chalkroom.selfPubkey());
+  await ana.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), cyKey);
+  await cy.page.evaluate((pk) => window.__chalkroom.blockPeer(pk), anaKey);
   await expect(node(ana.page, 'Cy')).toHaveAttribute('data-link', 'via', { timeout: 15000 });
   await expect(ana.page.locator('.mesh-edge')).toHaveCount(2);
   await expect(ana.page.locator('.mesh-edge[data-mine="true"]')).toHaveCount(1);

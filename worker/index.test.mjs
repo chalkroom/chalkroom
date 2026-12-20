@@ -28,7 +28,7 @@ const env = (overrides = {}) => ({
 });
 
 const get = (headers = {}) =>
-  new Request("https://dchat.example.workers.dev/ice-servers", { headers: { "Sec-Fetch-Site": "same-origin", ...headers } });
+  new Request("https://chalkroom.example.workers.dev/ice-servers", { headers: { "Sec-Fetch-Site": "same-origin", ...headers } });
 
 let calls;
 const realFetch = globalThis.fetch;
@@ -67,7 +67,7 @@ test("the API token never appears in the response", async () => {
 });
 
 test("rejects other methods and cross-site requests", async () => {
-  const post = new Request("https://dchat.example.workers.dev/ice-servers", { method: "POST" });
+  const post = new Request("https://chalkroom.example.workers.dev/ice-servers", { method: "POST" });
   assert.equal((await iceServers(post, env())).status, 405);
   assert.equal((await iceServers(get({ "Sec-Fetch-Site": "cross-site" }), env())).status, 403);
   assert.equal(calls.length, 0);
@@ -96,7 +96,7 @@ test("502 when the TURN API fails", async () => {
 test("everything else is served from static assets", async () => {
   let served;
   const assets = { fetch: async (req) => ((served = new URL(req.url).pathname), new Response("ok")) };
-  const res = await worker.fetch(new Request("https://dchat.example.workers.dev/missing.txt"), env({ ASSETS: assets }));
+  const res = await worker.fetch(new Request("https://chalkroom.example.workers.dev/missing.txt"), env({ ASSETS: assets }));
   assert.equal(await res.text(), "ok");
   assert.equal(served, "/missing.txt");
   // Also under a path prefix.

@@ -2,13 +2,13 @@
 name = "relay"
 version = "0.1.0"
 edition = "2021"
-description = "dchat-relay: a minimal, RAM-only Nostr relay for dchat signaling"
+description = "chalkroom-relay: a minimal, RAM-only Nostr relay for chalkroom signaling"
 
 [lib]
 path = "src/lib.rs"
 
 [[bin]]
-name = "dchat-relay"
+name = "chalkroom-relay"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,4 +1,4 @@
-const CACHE_NAME = "dchat-static-v4";
+const CACHE_NAME = "chalkroom-static-v1";
 // Only files with fixed names: the CSS/JS/WASM have content hashes in their names and are
 // cached when first fetched. Precaching a missing file would make the install fail.
 // The manifest and icons are served cache-first: bump CACHE_NAME when they change.

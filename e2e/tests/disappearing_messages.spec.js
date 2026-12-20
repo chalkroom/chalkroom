@@ -64,7 +64,7 @@ test('messages, files and DMs go from every tab once their time is up, and newco
   // A newer message is still there, and a newcomer gets that one only.
   await sendMessage(bo.page, 'fresh one');
   await expect(ana.page.locator('.message-bubble', { hasText: 'fresh one' })).toBeVisible();
-  const old = await ana.page.evaluate(() => window.__dchat.exportEnvelope('fresh one'));
+  const old = await ana.page.evaluate(() => window.__chalkroom.exportEnvelope('fresh one'));
   expect(old).toBeTruthy();
   await joinRoom(cy.page, invite, 'Cy');
   await expectDirectMesh(cy.page, ['Ana', 'Bo', 'Cy'], 'Cy');
@@ -74,8 +74,8 @@ test('messages, files and DMs go from every tab once their time is up, and newco
 
   // An old message handed over by a modified tab is refused by everyone.
   await expect(cy.page.locator('.message-bubble', { hasText: 'fresh one' })).toHaveCount(0, { timeout: 25000 });
-  const anaPk = await ana.page.evaluate(() => window.__dchat.selfPubkey());
-  await cy.page.evaluate(([pk, json]) => window.__dchat.injectEnvelope(pk, json), [anaPk, old]);
+  const anaPk = await ana.page.evaluate(() => window.__chalkroom.selfPubkey());
+  await cy.page.evaluate(([pk, json]) => window.__chalkroom.injectEnvelope(pk, json), [anaPk, old]);
   await cy.page.waitForTimeout(1500);
   await expect(cy.page.locator('.message-bubble', { hasText: 'fresh one' })).toHaveCount(0);
 

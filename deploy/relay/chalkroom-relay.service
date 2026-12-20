@@ -1,17 +1,17 @@
-# systemd unit for running dchat-relay without Docker.
-#   sudo install -m 0755 target/release/dchat-relay /usr/local/bin/
-#   sudo cp deploy/relay/dchat-relay.service /etc/systemd/system/
-#   sudo systemctl daemon-reload && sudo systemctl enable --now dchat-relay
+# systemd unit for running chalkroom-relay without Docker.
+#   sudo install -m 0755 target/release/chalkroom-relay /usr/local/bin/
+#   sudo cp deploy/relay/chalkroom-relay.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now chalkroom-relay
 # Put Caddy in front for TLS: `relay.example.com { reverse_proxy 127.0.0.1:7447 }`.
 [Unit]
-Description=dchat-relay (RAM-only Nostr relay for dchat signaling)
+Description=chalkroom-relay (RAM-only Nostr relay for chalkroom signaling)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/dchat-relay --listen 127.0.0.1:7447 --trust-proxy
-# Only accept your dchat site (optional):
-# Environment=DCHAT_RELAY_ALLOWED_ORIGINS=https://chat.example.com
+ExecStart=/usr/local/bin/chalkroom-relay --listen 127.0.0.1:7447 --trust-proxy
+# Only accept your chalkroom site (optional):
+# Environment=CHALKROOM_RELAY_ALLOWED_ORIGINS=https://chat.example.com
 Restart=on-failure
 DynamicUser=yes
 NoNewPrivileges=yes

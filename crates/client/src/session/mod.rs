@@ -1482,7 +1482,7 @@ impl RoomSession {
         }
     }
 
-    /// `window.__dchat` probes for Playwright: compiled only with the `e2e-hooks` feature.
+    /// `window.__chalkroom` probes for Playwright: compiled only with the `e2e-hooks` feature.
     #[cfg(feature = "e2e-hooks")]
     fn install_e2e_hooks(&self) {
         use wasm_bindgen::JsValue;
@@ -1505,8 +1505,8 @@ impl RoomSession {
         let _ = js_sys::Reflect::set(&hooks, &"blockPeer".into(), block_peer.as_ref());
         block_peer.forget();
 
-        // Members to refuse links with from the start (`window.__dchatBlocked`, an init script).
-        if let Ok(list) = js_sys::Reflect::get(&win, &"__dchatBlocked".into()) {
+        // Members to refuse links with from the start (`window.__chalkroomBlocked`, an init script).
+        if let Ok(list) = js_sys::Reflect::get(&win, &"__chalkroomBlocked".into()) {
             if let Some(list) = list.dyn_ref::<js_sys::Array>() {
                 self.inner.blocked.borrow_mut().extend(list.iter().filter_map(|pk| pk.as_string()));
             }
@@ -1659,7 +1659,7 @@ impl RoomSession {
         let _ = js_sys::Reflect::set(&hooks, &"sendRawInput".into(), raw_input.as_ref());
         raw_input.forget();
 
-        let _ = js_sys::Reflect::set(&win, &"__dchat".into(), &hooks);
+        let _ = js_sys::Reflect::set(&win, &"__chalkroom".into(), &hooks);
     }
 }
 

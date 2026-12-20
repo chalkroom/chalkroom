@@ -315,7 +315,7 @@ impl RoomSession {
         wasm_bindgen_futures::spawn_local(async move {
             match media::capture_screen(target.capture.fps).await {
                 Ok((track, info)) => {
-                    // The source's own size: dchat-host matches it against its monitors.
+                    // The source's own size: chalkroom-host matches it against its monitors.
                     s.set_screen_info(Some(info));
                     s.prepare_video_track(&track, VideoKind::Screen).await;
                     if js_sys::Reflect::get(&track, &"readyState".into()).ok().and_then(|v| v.as_string()).as_deref()

@@ -1,6 +1,6 @@
-# dchat-host, the remote-control companion app: its tests on every OS it injects input on.
+# chalkroom-host, the remote-control companion app: its tests on every OS it injects input on.
 # (`cargo test --workspace` in build.yml covers Linux too; this adds Windows.)
-name: dchat-host
+name: chalkroom-host
 
 on:
   push:

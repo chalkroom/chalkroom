@@ -6,7 +6,7 @@ import { createRoom, expectDirectMesh, inviteFrom, newMember, sendMessage } from
 // doesn't hide everyone's. Offered on the join screen when the link or the host has TURN.
 let turn;
 const TURN_PORT = 34782;
-const TURN_SERVERS = { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'dchat', credential: 'test-secret' }] };
+const TURN_SERVERS = { iceServers: [{ urls: [`turn:127.0.0.1:${TURN_PORT}?transport=udp`], username: 'chalkroom', credential: 'test-secret' }] };
 
 test.beforeAll(() => {
   turn = new Turn({
@@ -14,7 +14,7 @@ test.beforeAll(() => {
     relayIps: ['127.0.0.1'],
     listeningPort: TURN_PORT,
     authMech: 'long-term',
-    credentials: { dchat: 'test-secret' },
+    credentials: { chalkroom: 'test-secret' },
     debugLevel: 'OFF',
   });
   turn.start();

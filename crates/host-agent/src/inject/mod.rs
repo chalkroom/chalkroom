@@ -94,6 +94,6 @@ pub fn platform_injector() -> Box<dyn Injector> {
     }
     #[cfg(not(any(target_os = "linux", windows)))]
     {
-        Box::new(Unavailable("dchat-host can't inject input on this operating system yet".into()))
+        Box::new(Unavailable("chalkroom-host can't inject input on this operating system yet".into()))
     }
 }

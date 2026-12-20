@@ -1,5 +1,5 @@
 //! Forwarded services in the UI: the 🔌 panel (what others share, what this computer's
-//! dchat-host can share, who is connected) and the prompt a sharer answers when a member
+//! chalkroom-host can share, who is connected) and the prompt a sharer answers when a member
 //! asks. The logic is in `session/tunnel.rs`; nothing here is stored.
 
 use crate::i18n::{t, t_replace_1, Language};
@@ -22,7 +22,7 @@ pub enum ServiceAction {
     Unblock { member: String },
     Request { sharer: String, id: u8 },
     Release { sharer: String, id: u8 },
-    /// Open the dchat-host dialog.
+    /// Open the chalkroom-host dialog.
     GetApp,
     Close,
 }
@@ -167,7 +167,7 @@ fn offer_row(
         }
         .into_any(),
         ServiceAccess::Ready(port) => {
-            // Loopback on this computer: the viewer's own dchat-host listens there.
+            // Loopback on this computer: the viewer's own chalkroom-host listens there.
             let url = format!("http://127.0.0.1:{port}");
             view! {
                 <span class="service-note">{move || t(lang.get(), "service_ready")}</span>

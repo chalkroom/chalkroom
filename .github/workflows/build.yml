@@ -44,14 +44,14 @@ jobs:
         working-directory: crates/client
         env:
           # Optional repository variable: pre-fills "My relay" in the create-room form.
-          DCHAT_RELAY_URL: ${{ vars.DCHAT_RELAY_URL }}
-          # Optional: where the "Remote control" dialog sends people for dchat-host
+          CHALKROOM_RELAY_URL: ${{ vars.CHALKROOM_RELAY_URL }}
+          # Optional: where the "Remote control" dialog sends people for chalkroom-host
           # (default: this repository's latest release).
-          DCHAT_HOST_DOWNLOAD_URL: ${{ vars.DCHAT_HOST_DOWNLOAD_URL }}
+          CHALKROOM_HOST_DOWNLOAD_URL: ${{ vars.CHALKROOM_HOST_DOWNLOAD_URL }}
         run: trunk build --release --locked
 
       - name: Check no test hooks shipped
-        run: "! grep -q __dchat crates/client/dist/*.wasm"
+        run: "! grep -q __chalkroom crates/client/dist/*.wasm"
 
       - uses: actions/upload-artifact@v7
         with:

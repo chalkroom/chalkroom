@@ -1,4 +1,4 @@
-//! Monitor layout on Windows, in physical pixels (dchat-host is per-monitor DPI aware).
+//! Monitor layout on Windows, in physical pixels (chalkroom-host is per-monitor DPI aware).
 
 use crate::geometry::{Monitor, Rect};
 use windows_sys::core::BOOL;

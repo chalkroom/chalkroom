@@ -1,4 +1,4 @@
-# 🔒 dchat — Ephemeral Zero-Knowledge P2P Chat
+# 🔒 chalkroom — Ephemeral Zero-Knowledge P2P Chat
 
 > **Disposable, browser-cached peer-to-peer chat built in pure Rust and WebAssembly, bypassing Emscripten entirely.**
 
@@ -23,13 +23,13 @@ All chat state, keys, and message history reside strictly in WebAssembly linear 
 * **Voice Lounge**: Discord-style drop-in voice and video with per-person mic, speaker, camera (front/rear flip on mobile) and screen-share toggles, a video grid with fullscreen, a speaking indicator and a *"X joined voice"* prompt. Audio and video are encrypted between members (DTLS-SRTP).
 * **Audio Settings & Devices**: ⚙️ Settings turn noise cancellation, echo cancellation and auto gain control on or off (all on by default), applied live without dropping the call, and pick the microphone, speaker and camera. Switches the browser doesn't support are disabled with a hint. Kept in RAM only.
 * **Low-Latency Video Presets**: Pick how your camera and screen share look to everyone: from **Fastest** (720p, 60 fps, lowest latency) to **Text** (full resolution, 15 fps, crisp and light). Video doesn't wait for voice lip sync, and an ⓘ panel on each tile shows what the connection is doing.
-* **Remote Control**: While you share your screen, the members you allow can control your mouse and keyboard (one at a time, desktop or game mode), TeamViewer-style, and play with game controllers (up to four). A small companion app for Linux and Windows, `dchat-host`, does the input on your computer; nobody gets control without your click. Downloads are published per release with checksums.
+* **Remote Control**: While you share your screen, the members you allow can control your mouse and keyboard (one at a time, desktop or game mode), TeamViewer-style, and play with game controllers (up to four). A small companion app for Linux and Windows, `chalkroom-host`, does the input on your computer; nobody gets control without your click. Downloads are published per release with checksums.
 
 ### Files
 
 * **Encrypted P2P File Sharing**: Files are posted to the room as cards, and each member pulls the file straight from the sender over their own direct link, in 64 KB chunks each sealed with ChaCha20-Poly1305 (header authenticated too). The sender uploads to two members at once and queues the rest; cards show progress and speed, with cancel and withdraw. Downloads stream to disk where the browser allows it (File System Access API) or are saved from memory; on iPhone and iPad, 💾 Save opens the share sheet. Files are never stored on a server, and a transfer stops if the sender leaves.
 * **Shared Folders**: Share a whole folder as one card. The others browse it, directory by directory, and download or open single files straight from your device. Read-only, nothing is uploaded anywhere, and hidden files (names starting with a dot) are never listed.
-* **Forwarded Services**: Let members use something that runs on your computer or network, such as a web interface on some port (ComfyUI, a dashboard, a NAS page), through the `dchat-host` app on both sides. You choose per service: each member asks and you allow them, or it is open to everyone in the room. Encrypted over your direct link, never through a server.
+* **Forwarded Services**: Let members use something that runs on your computer or network, such as a web interface on some port (ComfyUI, a dashboard, a NAS page), through the `chalkroom-host` app on both sides. You choose per service: each member asks and you allow them, or it is open to everyone in the room. Encrypted over your direct link, never through a server.
 * **Parallel File Connections (experiment)**: Uploads add extra WebRTC connections to the downloader while each one raises the speed, up to a cap set in ⚙️ Settings, for internet links where one connection can't fill the line.
 * **Photos, Videos and Audio in the Chat**: Pictures, GIFs, videos and audio files show right in the conversation, WhatsApp-style: small ones load by themselves once on screen, larger ones on a tap, and a tap on a picture opens it fullscreen. **⬇️ Download** still saves the file, from the copy already in memory. Drag files onto the room or paste a screenshot to attach them, several at a time; a photo that records where it was taken says so, with a one-tap **Remove location**.
 * **Voice Messages**: Tap 🎤 (or hold it) to record from your microphone, listen back, then send or discard. Every browser records MP3, which every browser and phone plays. The recording stays on your device, in memory, and members pull it from you like any shared file.
@@ -48,7 +48,7 @@ All chat state, keys, and message history reside strictly in WebAssembly linear 
 * **Decentralized Nostr Signaling**: Replaces proprietary signaling servers with public, open Nostr relays using NIP-16 Ephemeral Events (Kind 20001, dropped upon dispatch, zero disk storage). Room topics are hashed (SHA-256), so relays never see room IDs; ICE candidates are batched to stay under relay rate limits; perfect negotiation settles who calls whom. Each room's relays travel in its link (`&relays=`), and a header badge shows how many are connected.
 * **Multi-Relay Pool Resilience**: Broadcasts and subscribes across a concurrent relay pool (`wss://relay.damus.io`, `wss://nos.lol`, `wss://relay.primal.net`) with automatic event deduplication and reconnection.
 * **Serverless Architecture**: 100% static client deployable to GitHub Pages, Cloudflare Pages, Netlify, or IPFS. No backend required!
-* **Installable App**: Install dchat as an app (PWA) on desktop, Android, iPhone and iPad: its own window and icon, room links that open in the app, and **Join with a link** in the lobby. Still nothing stored.
+* **Installable App**: Install chalkroom as an app (PWA) on desktop, Android, iPhone and iPad: its own window and icon, room links that open in the app, and **Join with a link** in the lobby. Still nothing stored.
 * **Service Worker Caching**: Caches immutable application shell assets (`.wasm`, `.js`, `.css`) for instant loading, while never storing session or user data.
 
 ### Development
@@ -74,10 +74,10 @@ Every room message is signed with its author's session key, so a member relaying
 
 ### Switching Apps on a Phone
 
-Android and iOS pause a browser tab as soon as you switch to another app, and its connections die. dchat keeps your place for **5 minutes**:
+Android and iOS pause a browser tab as soon as you switch to another app, and its connections die. chalkroom keeps your place for **5 minutes**:
 
 - The others see you as `away` (dimmed) instead of *left*. No "left" or "joined" line appears when you come back, and your messages, name and key tag stay the same: you are still the same member, so you can still edit and delete your earlier messages.
-- When you return, dchat notices the pause, checks which connections survived, reconnects the rest at once and catches up on what was said meanwhile.
+- When you return, chalkroom notices the pause, checks which connections survived, reconnects the rest at once and catches up on what was said meanwhile.
 - Files you shared stay on their cards (*Available when <name> is back*), and a download in progress continues from where it stopped.
 - A DM sent to someone who is away waits, sealed, in the sender's tab (*Waiting: <name> is away*) and goes out when they are back. If they don't come back in time it is marked *Not delivered*.
 - If you are in voice, you stay in voice. If the browser stopped your microphone while you were away, it is captured again with the same mute setting.
@@ -90,11 +90,11 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 
 **Privacy**: tick *Hide members' IP addresses from each other* when creating a room and every member connects through a TURN server, so nobody in the room learns anyone's IP address (the room shows 🛡️ *IPs hidden*). It needs a TURN server from the host or the link. To hide only your own address in any room, tick *Hide my IP address from the other members* on the join screen (shown when TURN is available): only your connections go through TURN. [`docs/PRIVACY.md`](./docs/PRIVACY.md) explains what members, relays and servers can see, and lists possible improvements.
 
-**Versions**: members connect only with members running the same dchat protocol version. If someone in the room has a newer version, you see *Someone in this room is using a newer version of dchat* with a **Reload** button; reloading loads the latest version and keeps the room link (like any reload, it clears this tab's chat). Members on the newer version see a short notice instead. Updates that only change the interface don't affect who can connect.
+**Versions**: members connect only with members running the same chalkroom protocol version. If someone in the room has a newer version, you see *Someone in this room is using a newer version of chalkroom* with a **Reload** button; reloading loads the latest version and keeps the room link (like any reload, it clears this tab's chat). Members on the newer version see a short notice instead. Updates that only change the interface don't affect who can connect.
 
 **Lobby (waiting room)**: a room is created either *without lobby* (the default: anyone with the link joins) or *with lobby*, under **Who can join** on the create form. With a lobby, the invite link only lets people *ask*. Each person waits on a *Waiting to be let in* screen while every admin in the room sees *“Name asks to join the room”* with **Let in** and **Decline**. A link that leaks no longer opens the room by itself. What lets a member in stays in that tab's memory, so a reload asks again; the admin link (🔑 Copy Admin Link) walks straight in. An admin has to be in the room to let anyone in, and people choose their own name when asking, so check who is asking through another channel when it matters. Works together with a password (the door then needs the password too).
 
-**Captions (in your tab only)**: 💬 in the voice controls writes out what the others say, and 📝 on a voice message writes that message out. A small speech model (Whisper tiny, about 40 MB) runs inside your browser tab: the audio is never sent anywhere for it, nobody else sees your captions or knows you use them, and nothing is saved. The model comes from the dchat site you are on when its host offers it, or from a model file you pick yourself; dchat never downloads it from anyone else. It is a small model: expect a delay of a few seconds and some mistakes.
+**Captions (in your tab only)**: 💬 in the voice controls writes out what the others say, and 📝 on a voice message writes that message out. A small speech model (Whisper tiny, about 40 MB) runs inside your browser tab: the audio is never sent anywhere for it, nobody else sees your captions or knows you use them, and nothing is saved. The model comes from the chalkroom site you are on when its host offers it, or from a model file you pick yourself; chalkroom never downloads it from anyone else. It is a small model: expect a delay of a few seconds and some mistakes.
 
 **Mesh map**: 🕸️ in the top bar draws who is connected directly with whom: one line per direct link, each member colored by how you reach them (directly, through others, still connecting, away), with the admins, the members that stay on the relays and those in voice marked. Tap a member to highlight their links. It is drawn in your tab from what members already report; nothing new is sent.
 
@@ -108,7 +108,7 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 - **Reactions**: hover a message and tap 😀 to add 👍 ❤️ 😂 😮 😢 🎉; tap a reaction chip to add or remove yours.
 - **Edit / delete your own messages**: ✏️ puts the text back in the box (Enter saves, Esc cancels) and others see *(edited)*. 🗑️ removes it for everyone. Both are signed by you; deletion is best effort, since anyone may have already read or copied the message. Members who join later see the latest edit, and deleted messages are gone for them too.
 - **Private messages**: ✉️ next to a member opens a private chat. Messages are sealed with a key only the two of you can derive (ECDH between your session keys). With a direct link they travel only over that link; otherwise other members relay them without being able to read them or see whom they are for. The conversation ends when either of you leaves, because session keys are per tab.
-- **@mentions**: write `@Name` and that member sees the message highlighted, hears a short chime and, if the tab is in the background, gets a `(n)` badge in the tab title (and on the app icon when dchat is installed).
+- **@mentions**: write `@Name` and that member sees the message highlighted, hears a short chime and, if the tab is in the background, gets a `(n)` badge in the tab title (and on the app icon when chalkroom is installed).
 
 - **Verify a member**: 🔐 next to a member shows seven pictures made from both of your session keys and the room. Ask them to open the same dialog for you and read theirs aloud, in voice or over another channel you trust (not in the chat itself). Same pictures in the same order: the name on your screen really is the person you are talking to, and not someone else who got the link and took that name. **They match** marks the member with ✓ on your screen only; nothing is sent. The mark lasts until either of you reloads (a reload is a new identity) and survives a kick or **🔄 New Link**.
 - **Disappearing messages**: when creating a room, pick how long messages live (5 minutes to 7 days; off by default). The room shows ⏳ with the time. Every member's tab then drops each message, file card and private message that long after it was sent, stops serving the file, and stops handing the message to newcomers, so someone who joins later never receives it. It can't be changed for a room afterwards. It is enforced by unmodified clients on their own clocks: anyone present can copy what they see, and a modified app could keep its copy.
@@ -133,7 +133,7 @@ Each room has one drop-in voice lounge. Nobody is rung:
   | **Sharp** | full resolution, 30 fps: crisp text, fps may drop | **Full HD** | 1080p, 30 fps |
   | **Text** | full resolution, 15 fps: lowest bandwidth | **Data saver** | 360p, 15 fps |
 
-  For games and remote control pick **Fastest** or **Smooth**; for code and documents **Sharp** or **Text**. Each viewer gets their own copy (every link has its own encoder), so higher presets cost upload and CPU per viewer; dchat uses a hardware encoder when the browser reports one. Settings live in memory only and reset on reload.
+  For games and remote control pick **Fastest** or **Smooth**; for code and documents **Sharp** or **Text**. Each viewer gets their own copy (every link has its own encoder), so higher presets cost upload and CPU per viewer; chalkroom uses a hardware encoder when the browser reports one. Settings live in memory only and reset on reload.
 - **ⓘ on a video tile** shows live connection stats: resolution, frame rate, bitrate, round trip, buffering, decoding and an estimated latency (a lower bound: capture and display time aren't measurable). On your own tile it lists what each viewer gets and what limits it (CPU or bandwidth). Nothing is stored and no addresses are shown.
 - Video is not held back to match the voice's buffer (that would delay screen shares); camera tiles are re-aligned with the voice on the viewer's side.
 - **Voice limit** (default 8) and **video limit** (default 6) are set when creating the room. When the lounge is full, **Join Voice** is disabled; if two people race for the last seat, the one who joined last is moved out, using the same rule as the member limit. The limits apply to admins too.
@@ -147,7 +147,7 @@ Tap **📎**, pick a file, optionally add a caption and send. Everyone in the ro
 - The sender can **Withdraw** the offer for everyone, which also stops transfers in progress.
 - Downloads stream to disk when the browser supports the File System Access API; otherwise they are assembled in memory (with a warning above 250 MB).
 - A finished download shows its size, how long it took (from the first byte) and its average speed, and offers **⬇️ Download again** while the sender still offers the file. During a transfer, the speed shown is averaged over the last 5 s.
-- On iPhone and iPad a finished download waits on the card: tap **💾 Save** to open the share sheet (Save to Files, AirDrop, …) over dchat. Closing the sheet keeps the button. dchat never hands the file over unasked, because iOS would open it in another app and suspend dchat, which drops you from the room.
+- On iPhone and iPad a finished download waits on the card: tap **💾 Save** to open the share sheet (Save to Files, AirDrop, …) over chalkroom. Closing the sheet keeps the button. chalkroom never hands the file over unasked, because iOS would open it in another app and suspend chalkroom, which drops you from the room.
 - If you have no direct link to the sender (`via` in the member list), the card says *Sender not directly reachable*. While the sender is away the card says *Available when <name> is back*, and a running download pauses (*Paused: waiting for <name>*): when the link is back it goes on from the first missing chunk, whichever of you switched apps. If the sender leaves, or stays away past the 5 minutes, pending offers are marked unavailable and running transfers stop.
 - **Several at once, by drag and drop or paste.** Drop files anywhere on the room (a *Drop to attach* overlay shows while you drag), paste a screenshot or copied files into the message box, or pick several with 📎: up to 10 wait above the message box, each with its own ✕, and **Send** posts one card per file in order, with your caption on the first.
 
@@ -159,7 +159,7 @@ Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits
 - Nothing is copied when you share: your browser reads a file only when someone pulls it, and only the card (folder name, file count, total size) joins the room's history. The list of files is sent only to a member who opens the folder, directly, one directory at a time.
 - **Read-only.** Nobody can add, change or delete anything in your folder.
 - **Hidden files stay hidden.** Files and directories whose name starts with a dot (`.git`, `.env`, `.ssh`) are never listed and can't be asked for.
-- **⬇ Zip** next to Browse (and inside the folder window) downloads the whole folder as one `.zip`: dchat reads every directory, then pulls the files one after another into the archive, with directories kept as they are. In Chrome, Edge and other Chromium browsers you pick where to save it and it is written straight to disk, whatever its size; elsewhere it is built in memory (up to 2 GB) and handed to your downloads. The card shows how far it is, with **Cancel**. A file that can't be downloaded is left out and counted (*2 could not be downloaded*); if the sharer stops sharing or leaves midway, you keep a valid zip of what had arrived. Files are stored uncompressed.
+- **⬇ Zip** next to Browse (and inside the folder window) downloads the whole folder as one `.zip`: chalkroom reads every directory, then pulls the files one after another into the archive, with directories kept as they are. In Chrome, Edge and other Chromium browsers you pick where to save it and it is written straight to disk, whatever its size; elsewhere it is built in memory (up to 2 GB) and handed to your downloads. The card shows how far it is, with **Cancel**. A file that can't be downloaded is left out and counted (*2 could not be downloaded*); if the sharer stops sharing or leaves midway, you keep a valid zip of what had arrived. Files are stored uncompressed.
 - In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it.
 - **Stop sharing** on your card ends it for everyone, downloads in progress included. It also ends when you leave or reload.
 - Most phones can't pick a folder to share (📁 is hidden there), but they can browse and download from one.
@@ -184,48 +184,48 @@ Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits
 
 ### Remote Control
 
-While you share your **entire screen** in the lounge, you can let someone else use your mouse and keyboard, and let several people play with game controllers. Browsers can't move the mouse, press keys or plug in controllers on a computer, so the shared computer runs a small companion app, **`dchat-host`**, on Linux or Windows.
+While you share your **entire screen** in the lounge, you can let someone else use your mouse and keyboard, and let several people play with game controllers. Browsers can't move the mouse, press keys or plug in controllers on a computer, so the shared computer runs a small companion app, **`chalkroom-host`**, on Linux or Windows.
 
-1. **Start dchat-host** on the computer you share. The **🖱️** dialog links to the download (Linux and Windows; check it against `SHA256SUMS`), or build it with `cargo build -p host-agent --release`. On Windows, double-click `dchat-host.exe`; on Linux, run `./install.sh` once, then `./dchat-host`. If it asks which dchat site may connect, type your site's address (builds made for your site don't ask; `--allow-origin` also works). It prints a one-time code such as `K7QM-4XPA`.
+1. **Start chalkroom-host** on the computer you share. The **🖱️** dialog links to the download (Linux and Windows; check it against `SHA256SUMS`), or build it with `cargo build -p host-agent --release`. On Windows, double-click `chalkroom-host.exe`; on Linux, run `./install.sh` once, then `./chalkroom-host`. If it asks which chalkroom site may connect, type your site's address (builds made for your site don't ask; `--allow-origin` also works). It prints a one-time code such as `K7QM-4XPA`.
    - Linux: `install.sh` (in the download, or `crates/host-agent/dist/`) lets the logged-in user create the virtual devices through `/dev/uinput`, asking for your password once; `./install.sh --uninstall` undoes it.
-   - Windows: nothing to install for mouse and keyboard. For controllers, install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) once. Windows of apps running as administrator (and UAC prompts or the lock screen) can't be controlled unless dchat-host also runs as administrator.
+   - Windows: nothing to install for mouse and keyboard. For controllers, install the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) once. Windows of apps running as administrator (and UAC prompts or the lock screen) can't be controlled unless chalkroom-host also runs as administrator.
 2. **Connect it**: in voice, tap **🖱️**, type the code and **Connect**. Chrome may ask to allow access to apps on this device: allow it.
 3. **Others ask, you decide**: members watching your screen see **🖱️ Request control** on your tile. You get a prompt with **Allow** / **Deny**. One person at a time has mouse and keyboard; allowing someone new takes it from the previous one.
 4. **Controlling**: click the shared screen to start. Your pointer, clicks, wheel and keys go to the shared computer (keys by position, so the shared computer's keyboard layout applies). **Ctrl+Alt+Shift+Q**, leaving the tab or **Stop controlling** gives control back.
    - **Desktop mode** (default): you click where you point.
    - **Game mode** (the 🎮 button on the tile): your mouse is captured and moves the view, as games expect. The video quality stays whatever the sharer picked: for games, the sharer should choose **Fastest** or **Smooth**. Press Esc (or Ctrl+Alt+Shift+Q) to get your mouse back. In fullscreen, Chrome also passes keys like Esc and Alt+Tab to the shared computer; hold Esc to leave.
 5. **Controllers**: members can also tap **🎮 Request controller**. Each person you allow gets their own virtual Xbox 360 controller on your computer, P1 to P4, so up to four can play at once (one of them may also have mouse and keyboard). Their browser sends whatever "standard" controller they have connected; if nothing happens, they press a button on it once (browsers only show a controller after that). No rumble yet.
-6. **Stopping**: **Ctrl+Alt+Shift+Q** anywhere on the shared computer (Windows and X11 desktops), **⛔ Stop control** in the lounge bar, the **✕** next to a member, or Enter / Ctrl+C in dchat-host's terminal. Control also ends when you stop sharing, leave voice, or the app disconnects, and everything held down is released.
+6. **Stopping**: **Ctrl+Alt+Shift+Q** anywhere on the shared computer (Windows and X11 desktops), **⛔ Stop control** in the lounge bar, the **✕** next to a member, or Enter / Ctrl+C in chalkroom-host's terminal. Control also ends when you stop sharing, leave voice, or the app disconnects, and everything held down is released.
 
-Security: dchat-host only listens on `127.0.0.1`, only accepts your dchat site, and pairs only with someone who types its code (both sides prove they know it). Your tab forwards input only from the person you allowed, and the app checks that again. Mouse and keyboard give full use of your computer, including allowing others: only allow people you trust.
+Security: chalkroom-host only listens on `127.0.0.1`, only accepts your chalkroom site, and pairs only with someone who types its code (both sides prove they know it). Your tab forwards input only from the person you allowed, and the app checks that again. Mouse and keyboard give full use of your computer, including allowing others: only allow people you trust.
 
 ### Sharing a Service (a port on your computer or network)
 
-Have something running on a port, say ComfyUI at `127.0.0.1:8188` or a web page on a device in your network, and want the people in the room to use it? Browsers can't open network connections of their own, so this goes through the companion app, **`dchat-host`**, on **both** computers: yours connects to the service, theirs offers it on a local address in their browser. Linux and Windows; phones can't take part.
+Have something running on a port, say ComfyUI at `127.0.0.1:8188` or a web page on a device in your network, and want the people in the room to use it? Browsers can't open network connections of their own, so this goes through the companion app, **`chalkroom-host`**, on **both** computers: yours connects to the service, theirs offers it on a local address in their browser. Linux and Windows; phones can't take part.
 
-1. **Start dchat-host with what it may forward**: `dchat-host --forward ComfyUI=127.0.0.1:8188` (repeat `--forward` for up to 4 services; the name before `=` is what the room sees). Nothing else on your computer or network can be reached through it, and nothing is shared yet.
-2. **Connect it**: tap **🔌** in the room's top bar, **Connect dchat-host**, type the code and **Connect** (no voice seat needed).
+1. **Start chalkroom-host with what it may forward**: `chalkroom-host --forward ComfyUI=127.0.0.1:8188` (repeat `--forward` for up to 4 services; the name before `=` is what the room sees). Nothing else on your computer or network can be reached through it, and nothing is shared yet.
+2. **Connect it**: tap **🔌** in the room's top bar, **Connect chalkroom-host**, type the code and **Connect** (no voice seat needed).
 3. **Share**: in **🔌**, under *From this computer*, tap **Share with the room**. The room sees the name, never the address.
 4. **Choose who gets in**, per service, and change it whenever you like:
    - **Ask first** (the default): a member taps **Request access**, you get a prompt with **Allow**, **Deny** and **Block**. Nobody gets in without your click, and someone whose connection to you dropped has to ask again.
    - **Open to the room**: tick the box and confirm. Anyone in the room, including people who join later, gets in with **Connect**, without asking. Unticking it keeps those already connected and makes everyone else ask.
-5. **Using it** (the other side): start `dchat-host` (no `--forward` needed), connect it from **🔌**, then **Request access** or **Connect**. A link like `http://127.0.0.1:41234` appears: open it in your browser, or point any program at that address. It works only on your computer, and only while you stay connected.
-6. **Stopping**: **Stop sharing**, **Remove** or **Block** next to a member (blocked members can't ask again until you unblock them), disconnecting the app, or any way of stopping dchat-host (Ctrl+Alt+Shift+Q, Enter, Ctrl+C). Access also ends when the direct connection to that member drops, when the admin rotates the link (the service stays shared; members connect again), and after 10 minutes without an open connection.
+5. **Using it** (the other side): start `chalkroom-host` (no `--forward` needed), connect it from **🔌**, then **Request access** or **Connect**. A link like `http://127.0.0.1:41234` appears: open it in your browser, or point any program at that address. It works only on your computer, and only while you stay connected.
+6. **Stopping**: **Stop sharing**, **Remove** or **Block** next to a member (blocked members can't ask again until you unblock them), disconnecting the app, or any way of stopping chalkroom-host (Ctrl+Alt+Shift+Q, Enter, Ctrl+C). Access also ends when the direct connection to that member drops, when the admin rotates the link (the service stays shared; members connect again), and after 10 minutes without an open connection.
 
 Limits: up to 4 services per member, 8 members per service, 64 connections per member. One TCP port per service (web interfaces, including their WebSockets, work; FTP, which opens extra ports, and UDP don't). Speed is that of one WebRTC data channel between the two of you.
 
-Security: **whoever you let in can do whatever the service lets them do.** Many tools have no login and trust everyone who can reach them; with ComfyUI and similar tools that includes running code on your computer. Share only with people you trust, and think twice before opening a service to the room: anyone who has the room link (and password) can then use it. dchat forwards the connection as it is and adds no login of its own. On the using side, the local address is reachable by any program on that computer, and by web pages open in its browser, for as long as it is connected.
+Security: **whoever you let in can do whatever the service lets them do.** Many tools have no login and trust everyone who can reach them; with ComfyUI and similar tools that includes running code on your computer. Share only with people you trust, and think twice before opening a service to the room: anyone who has the room link (and password) can then use it. chalkroom forwards the connection as it is and adds no login of its own. On the using side, the local address is reachable by any program on that computer, and by web pages open in its browser, for as long as it is connected.
 
-### Installing dchat as an App
+### Installing chalkroom as an App
 
-dchat can be installed like an app (a PWA): it gets its own window and icon, and starts from the icon. It is the same site: nothing is stored, a reload still wipes the session, and installing changes nothing about who sees what.
+chalkroom can be installed like an app (a PWA): it gets its own window and icon, and starts from the icon. It is the same site: nothing is stored, a reload still wipes the session, and installing changes nothing about who sees what.
 
-- **Desktop (Chrome, Edge)**: the start page shows **📲 Install app** (or use the install icon in the address bar). Room links you click elsewhere then open in a new dchat window; the browser's app settings can turn that off.
+- **Desktop (Chrome, Edge)**: the start page shows **📲 Install app** (or use the install icon in the address bar). Room links you click elsewhere then open in a new chalkroom window; the browser's app settings can turn that off.
 - **Android (Chrome)**: **📲 Install app**, or the menu's *Install app*. Room links open in the app; since it has one window, tapping a link while you are in a room asks before leaving it.
 - **iPhone, iPad**: Share → **Add to Home Screen**; on a Mac, Safari's File → **Add to Dock**. Add it from the start page rather than from inside a room, so the icon never holds a room link. iOS opens room links in Safari, never in the app: copy the link instead and paste it into **Join with a link**.
-- **Join with a link** (on the start page, everywhere): paste a room link from any dchat site, or just its `#room=…&key=…` part. Only the part after `#` is used, and the room is joined from this site.
+- **Join with a link** (on the start page, everywhere): paste a room link from any chalkroom site, or just its `#room=…&key=…` part. Only the part after `#` is used, and the room is joined from this site.
 
-Installing needs HTTPS (or `localhost`): browsers don't offer it on the dev server's self-signed LAN address. Remote control still needs **`dchat-host`** on the shared computer, installed app or not: no web app can move the mouse or press keys.
+Installing needs HTTPS (or `localhost`): browsers don't offer it on the dev server's self-signed LAN address. Remote control still needs **`chalkroom-host`** on the shared computer, installed app or not: no web app can move the mouse or press keys.
 
 ### URL Fragment Parameters
 
@@ -252,7 +252,7 @@ Everything after `#` stays in the browser and is never sent to any server.
 
 ### When Members Can't Connect Directly (NAT)
 
-Without TURN, dchat uses STUN only, so it needs no infrastructure of its own. Most home and office networks connect fine. But two members behind **carrier-grade NAT** (common on mobile data) or **symmetric NAT** often cannot open a direct WebRTC link: roughly 10–20% of pairs. In a group mesh, the more members a room has, the more likely it is that some pair fails.
+Without TURN, chalkroom uses STUN only, so it needs no infrastructure of its own. Most home and office networks connect fine. But two members behind **carrier-grade NAT** (common on mobile data) or **symmetric NAT** often cannot open a direct WebRTC link: roughly 10–20% of pairs. In a group mesh, the more members a room has, the more likely it is that some pair fails.
 
 What you will see:
 - The member list shows the other person as **`via <name>`** instead of `direct`.
@@ -296,7 +296,7 @@ Local network addresses (192.168.x and the like) go only to members behind the s
 ### 1. Serverless Static Deployment (Production)
 > Step-by-step guide for GitHub Pages and Cloudflare (Workers + TURN), including custom domains, verification and troubleshooting: [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md).
 
-`dchat` needs **no backend server** in production. Signaling occurs over decentralized Nostr relays, and WebAssembly executes directly in the browser:
+`chalkroom` needs **no backend server** in production. Signaling occurs over decentralized Nostr relays, and WebAssembly executes directly in the browser:
 ```bash
 cd crates/client
 trunk build --release
@@ -324,7 +324,7 @@ One-time setup:
 3. In the GitHub repository, add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. From then on, `.github/workflows/cloudflare.yml` deploys on every push to `main`; without these secrets it skips the deploy. If you use Cloudflare only, disable the GitHub Pages workflow in the **Actions** tab.
 4. After the first deploy, give the Worker the TURN key (once; it is kept across deploys): `npx wrangler secret put TURN_KEY_ID` and `npx wrangler secret put TURN_KEY_API_TOKEN`, or add both under the Worker's **Settings → Variables and Secrets**.
 
-The site is then at `https://dchat.<your-subdomain>.workers.dev` (or a custom domain). Without the TURN secrets the site still works, just without TURN.
+The site is then at `https://chalkroom.<your-subdomain>.workers.dev` (or a custom domain). Without the TURN secrets the site still works, just without TURN.
 
 To deploy from your machine instead: `npx wrangler login`, then `make deploy-cloudflare`. Wrangler 4 needs Node.js 22 or newer.
 
@@ -347,7 +347,7 @@ Click the **⚡ Nostr** badge to see the room's relays and how many are connecte
 
 Relays are used only to find members and set up a newcomer's first direct link. Once a newcomer is linked to one member, its links with everyone else are set up through the room's existing links, and once two members are linked, everything else, including starting voice, camera or screen share, travels over their own link. Every relay event has the same size. If the relays go down, members already connected keep chatting and calling; only newcomers (and links that need to reconnect) wait for a relay.
 
-To run your own relay, this repository includes **`dchat-relay`** (`crates/relay`): a small RAM-only relay that forwards only dchat's ephemeral signaling events, with signature, freshness and rate checks and an optional origin lock. It ships as a Docker image with a Caddy setup for automatic `wss://`. See [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) section 4.
+To run your own relay, this repository includes **`chalkroom-relay`** (`crates/relay`): a small RAM-only relay that forwards only chalkroom's ephemeral signaling events, with signature, freshness and rate checks and an optional origin lock. It ships as a Docker image with a Caddy setup for automatic `wss://`. See [`docs/DEPLOYMENT.md`](./docs/DEPLOYMENT.md) section 4.
 
 ### 3. Local Development Runner (Optional Axum Dev Server)
 For local development, testing without internet access, and mobile testing on local Wi-Fi:
@@ -360,7 +360,7 @@ The Axum server serves the static frontend, generates a self-signed TLS certific
 
 ## Testing Locally with 2 Cellphones
 
-Mobile browsers (iOS Safari and Android Chrome) require a **Secure Context (`https://` or `localhost`)** to allow WebRTC permissions. `dchat` includes auto-generated TLS certificates and terminal QR codes specifically for seamless local mobile testing.
+Mobile browsers (iOS Safari and Android Chrome) require a **Secure Context (`https://` or `localhost`)** to allow WebRTC permissions. `chalkroom` includes auto-generated TLS certificates and terminal QR codes specifically for seamless local mobile testing.
 
 ### Step 1: Start the Server
 Run the unified Axum server:
@@ -371,7 +371,7 @@ The server will bind to `0.0.0.0:8443`, detect your machine's LAN IP, and render
 
 ```
 ====================================================================
-  🔒 dchat - Ephemeral Zero-Knowledge P2P Chat Server
+  🔒 chalkroom - Ephemeral Zero-Knowledge P2P Chat Server
 ====================================================================
   Mode:         HTTPS (Self-Signed Dev TLS)
   Localhost:    https://localhost:8443
@@ -430,7 +430,7 @@ cargo test --workspace
 ### 2. Playwright Multi-Browser End-to-End (E2E) Tests
 Simulates several isolated browser members: WebRTC mesh handshakes, signed message fan-out, member caps and the admin seat, text relayed between members without a direct link, history synced to whoever joins or reconnects, admin succession and Make admin, empty `localStorage`/`sessionStorage`, and memory wipe on reload.
 
-The E2E suite runs against a separate bundle built with the `e2e-hooks` feature (test-only `window.__dchat` probes, e.g. to simulate a pair that cannot connect). That bundle goes to `crates/client/dist-e2e/` and is never deployed; production builds contain no hooks.
+The E2E suite runs against a separate bundle built with the `e2e-hooks` feature (test-only `window.__chalkroom` probes, e.g. to simulate a pair that cannot connect). That bundle goes to `crates/client/dist-e2e/` and is never deployed; production builds contain no hooks.
 ```bash
 make test-e2e
 # or, step by step:

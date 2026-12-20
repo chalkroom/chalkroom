@@ -16,9 +16,9 @@ test.describe.configure({ timeout: 150000 });
 const row = (page, text) => page.locator('.message-row', { hasText: text });
 const card = (page, name) => page.locator('.file-card', { hasText: name });
 const notice = (page, text) => page.locator('.system-notice', { hasText: text });
-const selfKey = (page) => page.evaluate(() => window.__dchat.selfPubkey());
+const selfKey = (page) => page.evaluate(() => window.__chalkroom.selfPubkey());
 const pad = (i) => String(i).padStart(2, '0');
-const syncStats = async (page) => JSON.parse(await page.evaluate(() => window.__dchat.syncStats()));
+const syncStats = async (page) => JSON.parse(await page.evaluate(() => window.__chalkroom.syncStats()));
 
 /** Leave cleanly (💥 Wipe Session): the others see it at once. */
 async function wipe(member) {
@@ -81,7 +81,7 @@ test('always on: a late joiner gets the conversation as members see it, even fro
 
   // Closing the context skips the clean leave: the dropped link is detected instead, and Bo
   // counts as away until the grace (shortened here) runs out.
-  await ana.page.evaluate(() => window.__dchat.awayGraceMs(2000));
+  await ana.page.evaluate(() => window.__chalkroom.awayGraceMs(2000));
   await bo.context.close();
   await expect(ana.page.locator('.member-row')).toHaveCount(1, { timeout: 30000 });
 
@@ -144,9 +144,9 @@ test('a member cut off for a while catches up once its links come back, without 
   const [anaKey, boKey, cyKey] = await Promise.all([ana, bo, cy].map((m) => selfKey(m.page)));
 
   // Cut Cy off on both ends of each link: within the grace, each side lists the other as away.
-  await ana.page.evaluate((k) => window.__dchat.blockPeer(k), cyKey);
-  await bo.page.evaluate((k) => window.__dchat.blockPeer(k), cyKey);
-  await cy.page.evaluate((keys) => keys.forEach((k) => window.__dchat.blockPeer(k)), [anaKey, boKey]);
+  await ana.page.evaluate((k) => window.__chalkroom.blockPeer(k), cyKey);
+  await bo.page.evaluate((k) => window.__chalkroom.blockPeer(k), cyKey);
+  await cy.page.evaluate((keys) => keys.forEach((k) => window.__chalkroom.blockPeer(k)), [anaKey, boKey]);
   await expect(memberRow(ana.page, 'Cy')).toHaveAttribute('data-link', 'away', { timeout: 20000 });
   for (const name of ['Ana', 'Bo']) await expect(memberRow(cy.page, name)).toHaveAttribute('data-link', 'away', { timeout: 20000 });
 
@@ -159,9 +159,9 @@ test('a member cut off for a while catches up once its links come back, without 
   await expect(row(ana.page, 'Before the gap').locator('.reaction-chip[data-emoji="🎉"]')).toHaveText('🎉 1', { timeout: 10000 });
   await expect(row(cy.page, 'Missed')).toHaveCount(0);
 
-  await ana.page.evaluate((k) => window.__dchat.unblockPeer(k), cyKey);
-  await bo.page.evaluate((k) => window.__dchat.unblockPeer(k), cyKey);
-  await cy.page.evaluate((keys) => keys.forEach((k) => window.__dchat.unblockPeer(k)), [anaKey, boKey]);
+  await ana.page.evaluate((k) => window.__chalkroom.unblockPeer(k), cyKey);
+  await bo.page.evaluate((k) => window.__chalkroom.unblockPeer(k), cyKey);
+  await cy.page.evaluate((keys) => keys.forEach((k) => window.__chalkroom.unblockPeer(k)), [anaKey, boKey]);
   await expectDirectMesh(cy.page, ['Ana', 'Bo', 'Cy'], 'Cy');
 
   await expect(row(cy.page, 'Missed one, edited')).toHaveCount(1, { timeout: 15000 });
@@ -232,7 +232,7 @@ test('a slow history download shows a loading line while live chat keeps flowing
   await expect(row(bo.page, 'Backlog 30')).toBeVisible({ timeout: 10000 });
   await wipe(bo);
   await expect(ana.page.locator('.member-row')).toHaveCount(1, { timeout: 15000 });
-  await ana.page.evaluate(() => window.__dchat.throttleSync(300));
+  await ana.page.evaluate(() => window.__chalkroom.throttleSync(300));
 
   const cy = await newMember(browser, 'Cy');
   await joinRoom(cy.page, invite, 'Cy');
@@ -283,7 +283,7 @@ test("a message from another room can't be replayed into this one", async ({ bro
   const { members: [ana, bo] } = await room(browser, ['Ana', 'Bo']);
   await sendMessage(ana.page, 'Secret of room X');
   await expect(row(bo.page, 'Secret of room X')).toBeVisible({ timeout: 10000 });
-  const stolen = await bo.page.evaluate(() => window.__dchat.exportEnvelope('Secret of room X'));
+  const stolen = await bo.page.evaluate(() => window.__chalkroom.exportEnvelope('Secret of room X'));
   expect(stolen).toContain('Secret of room X');
 
   // Bo, also a member of room Y, replays it to Cy there.
@@ -293,7 +293,7 @@ test("a message from another room can't be replayed into this one", async ({ bro
     if (msg.type() === 'warning') warnings.push(msg.text());
   });
   const cyKey = await selfKey(cy.page);
-  await mallory.page.evaluate(([k, json]) => window.__dchat.injectEnvelope(k, json), [cyKey, stolen]);
+  await mallory.page.evaluate(([k, json]) => window.__chalkroom.injectEnvelope(k, json), [cyKey, stolen]);
   await expect.poll(() => warnings.some((w) => w.includes('invalid signature')), { timeout: 10000 }).toBe(true);
   await expect(row(cy.page, 'Secret of room X')).toHaveCount(0);
 

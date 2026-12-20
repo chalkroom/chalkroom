@@ -1,4 +1,4 @@
-// dchat on Cloudflare Workers: serves the static client (crates/client/dist) plus one
+// chalkroom on Cloudflare Workers: serves the static client (crates/client/dist) plus one
 // endpoint, GET /ice-servers, which returns short-lived Cloudflare Realtime TURN
 // credentials for members whose networks block direct WebRTC links.
 //

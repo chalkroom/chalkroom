@@ -1,13 +1,13 @@
 {
   "id": "./",
-  "name": "dchat",
-  "short_name": "dchat",
+  "name": "chalkroom",
+  "short_name": "chalkroom",
   "description": "Ephemeral, end-to-end encrypted peer-to-peer chat, voice and video. Nothing is stored.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
-  "background_color": "#0a0f1d",
-  "theme_color": "#0a0f1d",
+  "background_color": "#18211d",
+  "theme_color": "#18211d",
   "launch_handler": {
     "client_mode": ["navigate-new", "focus-existing"]
   },

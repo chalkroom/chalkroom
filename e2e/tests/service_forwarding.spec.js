@@ -3,7 +3,7 @@ import { createRoom, expectDirectMesh, expectNoStorage, inviteFrom, joinRoom, me
 
 test.describe.configure({ timeout: 120000 });
 
-// Two dchat-host apps run for the suite (playwright.config.js): the sharer's may forward
+// Two chalkroom-host apps run for the suite (playwright.config.js): the sharer's may forward
 // "Dev site" (the dev server itself), the viewer's has nothing to forward.
 const SHARER_APP = 7499;
 const VIEWER_APP = 7498;
@@ -211,8 +211,8 @@ test('access ends when the sharer stops sharing, when the app is stopped, and wh
   await expect.poll(() => unreachable(url)).toBe(true);
   url = await connect();
   await expect(myService(ana.page).locator('.service-user')).toHaveCount(1);
-  await bo.page.evaluate(() => window.__dchat.awayGraceMs(1500));
-  await ana.page.evaluate(() => window.__dchat.awayGraceMs(1500));
+  await bo.page.evaluate(() => window.__chalkroom.awayGraceMs(1500));
+  await ana.page.evaluate(() => window.__chalkroom.awayGraceMs(1500));
   await bo.context.close();
   await expect(myService(ana.page).locator('.service-user')).toHaveCount(0, { timeout: 30000 });
 });

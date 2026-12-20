@@ -1,6 +1,6 @@
-# Deploying dchat
+# Deploying chalkroom
 
-dchat is a static web app. What gets deployed is the release build in `crates/client/dist/`: one HTML page, a JS loader, a WebAssembly module, a stylesheet and a service worker. There is no backend to run. Members connect to each other directly, and Nostr relays carry only the encrypted handshake.
+chalkroom is a static web app. What gets deployed is the release build in `crates/client/dist/`: one HTML page, a JS loader, a WebAssembly module, a stylesheet and a service worker. There is no backend to run. Members connect to each other directly, and Nostr relays carry only the encrypted handshake.
 
 The Axum server in `crates/server` is for development only (self-signed certificate, mock relay). Never expose it to the internet.
 
@@ -9,7 +9,7 @@ This guide covers two hosting options:
 | | GitHub Pages | Cloudflare Workers |
 |---|---|---|
 | Cost | Free | Free for the site; TURN free up to 1,000 GB, then $0.05/GB |
-| Address | `https://<user>.github.io/<repo>/` or a custom domain | `https://dchat.<subdomain>.workers.dev` or a custom domain |
+| Address | `https://<user>.github.io/<repo>/` or a custom domain | `https://chalkroom.<subdomain>.workers.dev` or a custom domain |
 | TURN for members who can't connect directly | Not included: add your own with `&turn=` in room links | Built in: fresh Cloudflare TURN credentials for every room entry |
 | Setup | ~5 minutes | ~15 minutes |
 
@@ -62,7 +62,7 @@ Using only one host? Disable the other workflow under **Actions** → (workflow 
 ### TURN on GitHub Pages
 GitHub Pages can't run server code, so it can't hand out TURN credentials. Members on mobile data or behind strict NATs may get text only. To give them voice, video and files, run a TURN server yourself (for example [coturn](https://github.com/coturn/coturn)) and add it to room links:
 ```
-https://<user>.github.io/<repo>/#room=…&key=…&turn=turns:turn.example.com:5349&turnuser=dchat&turnpass=…
+https://<user>.github.io/<repo>/#room=…&key=…&turn=turns:turn.example.com:5349&turnuser=chalkroom&turnpass=…
 ```
 Everyone with the link can see those credentials, so give them a dedicated account on your TURN server.
 
@@ -97,20 +97,20 @@ You need a Cloudflare account (the free plan is enough).
 3. **Add GitHub secrets.** In the repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
    - `CLOUDFLARE_API_TOKEN`: the deploy token from step 2
    - `CLOUDFLARE_ACCOUNT_ID`: your account ID
-4. **Deploy.** Push to `main`, or open **Actions → Deploy to Cloudflare → Run workflow**. The first deploy creates the Worker `dchat`. The site is then at `https://dchat.<your-subdomain>.workers.dev`; the address is also shown in the run log and on the Worker's page in the dashboard.
+4. **Deploy.** Push to `main`, or open **Actions → Deploy to Cloudflare → Run workflow**. The first deploy creates the Worker `chalkroom`. The site is then at `https://chalkroom.<your-subdomain>.workers.dev`; the address is also shown in the run log and on the Worker's page in the dashboard.
 5. **Give the Worker the TURN key.** This is needed once; secrets are kept across deploys. Either:
-   - in the dashboard: **Workers & Pages → dchat → Settings → Variables and Secrets → Add**, type **Secret**, names `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`; or
+   - in the dashboard: **Workers & Pages → chalkroom → Settings → Variables and Secrets → Add**, type **Secret**, names `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`; or
    - from a terminal (Node.js 22+): `npx wrangler login`, then `npx wrangler secret put TURN_KEY_ID` and `npx wrangler secret put TURN_KEY_API_TOKEN`.
 
 Without the TURN secrets the site still works; it just behaves like GitHub Pages (STUN only).
 
 ### Custom domain (optional)
-If the domain's DNS is on Cloudflare: **Workers & Pages → dchat → Settings → Domains & Routes → Add → Custom domain**. Cloudflare creates the DNS record and the HTTPS certificate.
+If the domain's DNS is on Cloudflare: **Workers & Pages → chalkroom → Settings → Domains & Routes → Add → Custom domain**. Cloudflare creates the DNS record and the HTTPS certificate.
 
 ### Check it works
 1. **The endpoint.** Run (the header imitates the app's own request):
    ```bash
-   curl -H "Sec-Fetch-Site: same-origin" https://dchat.<your-subdomain>.workers.dev/ice-servers
+   curl -H "Sec-Fetch-Site: same-origin" https://chalkroom.<your-subdomain>.workers.dev/ice-servers
    ```
    - JSON with an `iceServers` list containing `turn:turn.cloudflare.com…` URLs, a `username` and a `credential`: working.
    - `TURN not configured` (404): step 5 is missing.
@@ -171,14 +171,14 @@ When creating a room, **Signaling relays** offers:
 
 Everyone who joins uses the room's relays (they come with the link), so all members can find each other. The **⚡ Nostr** badge shows which relays the room uses. If a relay connection drops, the app reconnects on its own (after 1 s, then backing off up to 30 s).
 
-To pre-fill **My relay** for everyone creating rooms on your site, set a repository variable **Settings → Secrets and variables → Actions → Variables → `DCHAT_RELAY_URL`** (e.g. `wss://relay.example.com`). The deploy workflows build it into the app. Public relays stay the default choice.
+To pre-fill **My relay** for everyone creating rooms on your site, set a repository variable **Settings → Secrets and variables → Actions → Variables → `CHALKROOM_RELAY_URL`** (e.g. `wss://relay.example.com`). The deploy workflows build it into the app. Public relays stay the default choice.
 
-### Running dchat-relay
-`dchat-relay` (`crates/relay`) is a small relay made for dchat:
+### Running chalkroom-relay
+`chalkroom-relay` (`crates/relay`) is a small relay made for chalkroom:
 - **RAM only:** it forwards ephemeral events and stores nothing. Its logs contain no IP addresses, room topics or content.
-- **dchat only:** it accepts only dchat's signaling events (kind 20001) with a room topic, a valid signature and a fresh timestamp (at most 5 minutes old). It is not a general-purpose Nostr relay.
+- **chalkroom only:** it accepts only chalkroom's signaling events (kind 20001) with a room topic, a valid signature and a fresh timestamp (at most 5 minutes old). It is not a general-purpose Nostr relay.
 - **Abuse limits:** 128 KiB per message, 8 subscriptions per connection, 300 events burst then 30 per second per connection, 64 connections per IP.
-- **Optional origin lock:** accept only your dchat site (`--allowed-origin https://chat.example.com`), so other sites can't use your relay.
+- **Optional origin lock:** accept only your chalkroom site (`--allowed-origin https://chat.example.com`), so other sites can't use your relay.
 - Publishes its limits as a standard NIP-11 information document.
 
 It needs a server with a public IP address and a DNS name pointing at it (e.g. `relay.example.com`), with ports 80 and 443 open. Browsers on an HTTPS site can only use `wss://`, so it runs behind [Caddy](https://caddyserver.com/), which gets and renews the TLS certificate automatically. The files are in `deploy/relay/`.
@@ -186,14 +186,14 @@ It needs a server with a public IP address and a DNS name pointing at it (e.g. `
 #### With Docker (recommended)
 On the server, with Docker installed:
 ```bash
-git clone https://github.com/<user>/<repo>.git dchat && cd dchat/deploy/relay
+git clone https://github.com/<user>/<repo>.git chalkroom && cd chalkroom/deploy/relay
 RELAY_DOMAIN=relay.example.com ALLOWED_ORIGINS=https://chat.example.com docker compose up -d --build
 ```
 Leave out `ALLOWED_ORIGINS` to accept any site. The first start builds the image (a few minutes); Caddy then obtains the certificate.
 
-Prefer a prebuilt image? `.github/workflows/relay-image.yml` publishes `ghcr.io/<user>/dchat-relay:latest` whenever the relay changes on `main` (make the package public under **Packages** if your server pulls it without logging in). Then:
+Prefer a prebuilt image? `.github/workflows/relay-image.yml` publishes `ghcr.io/<user>/chalkroom-relay:latest` whenever the relay changes on `main` (make the package public under **Packages** if your server pulls it without logging in). Then:
 ```bash
-RELAY_DOMAIN=relay.example.com RELAY_IMAGE=ghcr.io/<user>/dchat-relay:latest docker compose up -d --no-build
+RELAY_DOMAIN=relay.example.com RELAY_IMAGE=ghcr.io/<user>/chalkroom-relay:latest docker compose up -d --no-build
 ```
 
 Update: `git pull && docker compose up -d --build` (or `docker compose pull && docker compose up -d` with the prebuilt image). Members reconnect automatically; rooms carry on, because established member links are direct.
@@ -201,9 +201,9 @@ Update: `git pull && docker compose up -d --build` (or `docker compose pull && d
 #### Without Docker
 ```bash
 cargo build -p relay --release --locked          # or: make build-relay
-sudo install -m 0755 target/release/dchat-relay /usr/local/bin/
-sudo cp deploy/relay/dchat-relay.service /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now dchat-relay
+sudo install -m 0755 target/release/chalkroom-relay /usr/local/bin/
+sudo cp deploy/relay/chalkroom-relay.service /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now chalkroom-relay
 ```
 The unit runs it on `127.0.0.1:7447` with systemd sandboxing. Add to `/etc/caddy/Caddyfile`:
 ```
@@ -216,11 +216,11 @@ and reload Caddy (`sudo systemctl reload caddy`).
 #### Options
 | Flag | Environment variable | Default |
 |---|---|---|
-| `--listen` | `DCHAT_RELAY_LISTEN` | `127.0.0.1:7447` (Docker image: `0.0.0.0:7447`) |
-| `--allowed-origin` (repeatable) | `DCHAT_RELAY_ALLOWED_ORIGINS` (comma-separated) | any origin |
-| `--trust-proxy` | `DCHAT_RELAY_TRUST_PROXY` | off (on in `docker-compose.yml`: client IPs come from Caddy's `X-Forwarded-For`) |
-| `--max-connections-per-ip` | `DCHAT_RELAY_MAX_CONNECTIONS_PER_IP` | `64` |
-| `--name` | `DCHAT_RELAY_NAME` | `dchat-relay` |
+| `--listen` | `CHALKROOM_RELAY_LISTEN` | `127.0.0.1:7447` (Docker image: `0.0.0.0:7447`) |
+| `--allowed-origin` (repeatable) | `CHALKROOM_RELAY_ALLOWED_ORIGINS` (comma-separated) | any origin |
+| `--trust-proxy` | `CHALKROOM_RELAY_TRUST_PROXY` | off (on in `docker-compose.yml`: client IPs come from Caddy's `X-Forwarded-For`) |
+| `--max-connections-per-ip` | `CHALKROOM_RELAY_MAX_CONNECTIONS_PER_IP` | `64` |
+| `--name` | `CHALKROOM_RELAY_NAME` | `chalkroom-relay` |
 
 Only turn on `--trust-proxy` behind a proxy you control: otherwise clients could fake their IP to get around per-IP limits.
 
@@ -228,33 +228,33 @@ Only turn on `--trust-proxy` behind a proxy you control: otherwise clients could
 ```bash
 curl -H "Accept: application/nostr+json" https://relay.example.com/
 ```
-returns the relay's information (`"software":"dchat-relay"`). Then create a room with **My relay** → `wss://relay.example.com`, join from a second device, and check the **⚡ Nostr** badge shows `(1 active)` on both.
+returns the relay's information (`"software":"chalkroom-relay"`). Then create a room with **My relay** → `wss://relay.example.com`, join from a second device, and check the **⚡ Nostr** badge shows `(1 active)` on both.
 
 #### Other relay software
-Any Nostr relay that forwards ephemeral events (kinds 20000–29999) works, for example [strfry](https://github.com/hoytech/strfry) or nostr-rs-relay. They are general-purpose relays, so restrict them to kind 20001 if you only want dchat traffic.
+Any Nostr relay that forwards ephemeral events (kinds 20000–29999) works, for example [strfry](https://github.com/hoytech/strfry) or nostr-rs-relay. They are general-purpose relays, so restrict them to kind 20001 if you only want chalkroom traffic.
 
 ---
 
-## 5. Remote control app (dchat-host)
+## 5. Remote control app (chalkroom-host)
 
-Remote control needs `dchat-host` on the computer being controlled (Linux or Windows). Users download it from your repository's Releases page, or build it with `cargo build -p host-agent --release` (the binary is `target/release/dchat-host`, `dchat-host.exe` on Windows).
+Remote control needs `chalkroom-host` on the computer being controlled (Linux or Windows). Users download it from your repository's Releases page, or build it with `cargo build -p host-agent --release` (the binary is `target/release/chalkroom-host`, `chalkroom-host.exe` on Windows).
 
-It only accepts your dchat site. Without one built in or given, it asks at start (type the site's address; a double-click on Windows lands here). To skip the question:
-- bake it in at build time: `DCHAT_HOST_ORIGINS=https://chat.example.com cargo build -p host-agent --release` (the release workflow does this from a repository variable, below);
-- or give it at run time: `dchat-host --allow-origin https://chat.example.com` (repeatable, or `DCHAT_HOST_ALLOWED_ORIGINS=https://a,https://b`).
+It only accepts your chalkroom site. Without one built in or given, it asks at start (type the site's address; a double-click on Windows lands here). To skip the question:
+- bake it in at build time: `CHALKROOM_HOST_ORIGINS=https://chat.example.com cargo build -p host-agent --release` (the release workflow does this from a repository variable, below);
+- or give it at run time: `chalkroom-host --allow-origin https://chat.example.com` (repeatable, or `CHALKROOM_HOST_ALLOWED_ORIGINS=https://a,https://b`).
 
-The site's **🖱️ Remote control** dialog links to the download: by default the latest release of the repository that built the site (GitHub Actions), or set the repository variable `DCHAT_HOST_DOWNLOAD_URL` to point elsewhere.
+The site's **🖱️ Remote control** dialog links to the download: by default the latest release of the repository that built the site (GitHub Actions), or set the repository variable `CHALKROOM_HOST_DOWNLOAD_URL` to point elsewhere.
 
 ### Publishing downloads
-1. Optional: set the repository variable `DCHAT_HOST_ORIGINS` (**Settings → Secrets and variables → Actions → Variables**) to your site's address, e.g. `https://chat.example.com`, so the downloads accept it without `--allow-origin`.
-2. Push a tag: `git tag host-v0.1.0 && git push origin host-v0.1.0` (or run **dchat-host release** from the Actions tab with a tag).
+1. Optional: set the repository variable `CHALKROOM_HOST_ORIGINS` (**Settings → Secrets and variables → Actions → Variables**) to your site's address, e.g. `https://chat.example.com`, so the downloads accept it without `--allow-origin`.
+2. Push a tag: `git tag host-v0.1.0 && git push origin host-v0.1.0` (or run **chalkroom-host release** from the Actions tab with a tag).
 3. `.github/workflows/host-agent-release.yml` runs the tests on Linux and Windows, builds a static Linux binary (musl) and a Windows `.exe` with the C runtime built in, packages each with `README.txt` (and the udev rule on Linux), and creates a GitHub release with `SHA256SUMS`.
 
 The Windows build is not code-signed, so SmartScreen warns on first run. To sign it, add a signing step before packaging, for example [Azure Trusted Signing](https://learn.microsoft.com/azure/trusted-signing/) or [SignPath](https://signpath.org/) (free for open-source projects). A self-signed certificate doesn't help: SmartScreen trusts neither.
 
-On a GitHub Pages site the origin is `https://<user>.github.io` for all of your repositories; the pairing code still protects the app, but a custom domain keeps it to dchat.
+On a GitHub Pages site the origin is `https://<user>.github.io` for all of your repositories; the pairing code still protects the app, but a custom domain keeps it to chalkroom.
 
-On Linux, `install.sh` (shipped in the download, also in `crates/host-agent/dist/`) installs the udev rule so it can use `/dev/uinput` without root. On Windows, mouse and keyboard need nothing extra; game controllers need the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) (dchat-host says so at start when it's missing). To control windows of apps running as administrator, run dchat-host as administrator too. It listens on `127.0.0.1:7448` (`--port` to change; the same port goes in dchat's dialog), never on the network.
+On Linux, `install.sh` (shipped in the download, also in `crates/host-agent/dist/`) installs the udev rule so it can use `/dev/uinput` without root. On Windows, mouse and keyboard need nothing extra; game controllers need the [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases) (chalkroom-host says so at start when it's missing). To control windows of apps running as administrator, run chalkroom-host as administrator too. It listens on `127.0.0.1:7448` (`--port` to change; the same port goes in chalkroom's dialog), never on the network.
 
 ---
 
@@ -271,4 +271,4 @@ On Linux, `install.sh` (shipped in the download, also in `crates/host-agent/dist
 | Camera or microphone is blocked | The site must be served over HTTPS (both hosts do this; enable **Enforce HTTPS** for a GitHub custom domain). |
 | Members show `via <name>` and can't hear each other | No direct path between them. Use the Cloudflare setup or add `&turn=…` (section 2). |
 | Stuck at "Connecting to Relay" | The room's relays are unreachable or rate-limiting. With public relays: retry, or create rooms with your own relay (section 4). With your own relay: check `curl -H "Accept: application/nostr+json" https://relay.example.com/` and that the site's origin is in `--allowed-origin`. |
-| Create Room stays disabled with "My relay" | The address must be `wss://…` (comma-separate several). `ws://` only works when the dchat page itself is plain `http://`. |
+| Create Room stays disabled with "My relay" | The address must be `wss://…` (comma-separate several). `ws://` only works when the chalkroom page itself is plain `http://`. |

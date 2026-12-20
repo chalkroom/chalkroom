@@ -1,7 +1,7 @@
-//! The localhost WebSocket the sharer's dchat tab connects to.
+//! The localhost WebSocket the sharer's chalkroom tab connects to.
 //!
 //! Before anything else: the Host header must be this loopback port (no DNS rebinding), the
-//! Origin must be an allowed dchat site, and the tab must prove it knows the one-time code
+//! Origin must be an allowed chalkroom site, and the tab must prove it knows the one-time code
 //! (and check that we know it too). One paired tab at a time.
 
 use crate::config::{AgentConfig, TokenBucket};
@@ -199,7 +199,7 @@ async fn entry(
         return (StatusCode::FORBIDDEN, "host not allowed").into_response();
     }
     let Ok(ws) = ws else {
-        return "dchat-host: connect from dchat's \"Remote control\" dialog\n".into_response();
+        return "chalkroom-host: connect from chalkroom's \"Remote control\" dialog\n".into_response();
     };
     let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
     if !state.cfg.origin_allowed(origin) {
@@ -259,7 +259,7 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
         v: AGENT_PROTOCOL_VERSION,
         nonce: agent_nonce.clone(),
         os: state.os,
-        agent: format!("dchat-host {}", env!("CARGO_PKG_VERSION")),
+        agent: format!("chalkroom-host {}", env!("CARGO_PKG_VERSION")),
     }));
 
     let generation = match authenticate(&mut stream, &state, &tx, &agent_nonce).await {
@@ -288,7 +288,7 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
         // Forwarded connections end with the socket: the tab sets them up again if it resumes.
         state.tunnels.close_all();
         state.pairing.lock().expect("pairing lock").disconnected(Instant::now());
-        state.print("dchat disconnected: released all input. It can reconnect for a moment.");
+        state.print("chalkroom disconnected: released all input. It can reconnect for a moment.");
         if let Some(code) = state.pairing_code() {
             state.print(format!("To pair a new tab instead, use code: {code}"));
         }
@@ -298,7 +298,7 @@ async fn connection(socket: WebSocket, state: Arc<AgentState>, slot: UnauthSlot)
             let expired = state.pairing.lock().expect("pairing lock").expire(Instant::now());
             if expired {
                 state.engine.send(EngineCmd::EndSession);
-                state.print("dchat disconnected: remote control ended.");
+                state.print("chalkroom disconnected: remote control ended.");
                 state.announce_code();
             }
         });
@@ -357,7 +357,7 @@ async fn authenticate(
                     state.tunnels.close_all();
                     let generation = take_over(state, tx);
                     let _ = tx.send(text(&AgentToTab::Paired { proof: ack, token, caps: state.caps.clone() }));
-                    state.print("Paired with dchat. Waiting for you to allow someone to control this computer.");
+                    state.print("Paired with chalkroom. Waiting for you to allow someone to control this computer.");
                     Some(generation)
                 }
                 PairOutcome::Refused(reason) => {
@@ -458,7 +458,7 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                         }
                     }
                     TabToAgent::Forward { chan, service } => match state.tunnels.forward(chan, service) {
-                        Some(label) => state.print(format!("Forwarding {label} to a member you allowed in dchat.")),
+                        Some(label) => state.print(format!("Forwarding {label} to a member you allowed in chalkroom.")),
                         None => {
                             let _ = tx.send(self::text(&AgentToTab::ChanClosed { chan }));
                         }
@@ -468,7 +468,7 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                         tokio::spawn(async move {
                             match state.tunnels.listen(chan).await {
                                 Some(port) => {
-                                    state.print(format!("A service shared in dchat is at http://127.0.0.1:{port} on this computer."));
+                                    state.print(format!("A service shared in chalkroom is at http://127.0.0.1:{port} on this computer."));
                                     let _ = tx.send(self::text(&AgentToTab::Listening { chan, port }));
                                 }
                                 None => {
@@ -483,7 +483,7 @@ async fn serve(stream: &mut futures_util::stream::SplitStream<WebSocket>, state:
                         state.tunnels.close_all();
                         state.current.lock().expect("session lock").take();
                         state.pairing.lock().expect("pairing lock").end_session();
-                        state.print("dchat ended remote control.");
+                        state.print("chalkroom ended remote control.");
                         state.announce_code();
                         let _ = tx.send(Outgoing::Close(1000, "bye"));
                         return;
