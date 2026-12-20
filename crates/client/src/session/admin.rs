@@ -70,6 +70,43 @@ impl RoomSession {
         self.rekey(None);
     }
 
+    /// Rekey on leave: the room moves to a new key after a member leaves.
+    pub fn rekeys_on_leave(&self) -> bool {
+        self.inner.params.rekey_on_leave
+    }
+
+    /// Rekey on leave: a member left (`Leave`, or an absence past its grace).
+    pub(super) fn note_departure(&self) {
+        if self.inner.params.rekey_on_leave {
+            self.inner.leave_rekey.borrow_mut().note_departure(js_sys::Date::now() as u64);
+        }
+    }
+
+    /// Rekey on leave: once the delay after a departure is over, the maintainer (the present
+    /// admin with the lowest pubkey, so two admins never rotate at once) moves everyone still
+    /// here to a new room, as **New Link** does. Every tab keeps the departure, so a heir that
+    /// takes over meanwhile does it. Alone, it waits for company: a rotation then would only
+    /// strand whoever comes back.
+    pub(super) fn leave_rekey_tick(&self) {
+        if self.inner.closed.get() || self.inner.rekeying.get() || self.is_wiped() {
+            return;
+        }
+        if !self.inner.leave_rekey.borrow().is_due(js_sys::Date::now() as u64) || !self.is_admin() {
+            return;
+        }
+        let present = self.present_members();
+        if present.iter().all(|m| m.pubkey == self.inner.me) {
+            return;
+        }
+        let present: Vec<&protocol::Member> = present.iter().collect();
+        if protocol::succession::maintainer(&present) != Some(self.inner.me.as_str()) {
+            return;
+        }
+        log::info!("A member left: moving the room to a new key");
+        self.inner.leave_rekey.borrow_mut().clear();
+        self.rotate_link();
+    }
+
     fn rekey(&self, kicked: Option<String>) {
         if !self.is_admin() || self.inner.closed.get() || self.inner.rekeying.get() {
             return;

@@ -408,6 +408,8 @@ pub struct RoomCaps {
     pub ask: bool,
     /// Disappearing messages: how long each message lives, in seconds (`ttl`).
     pub ttl_secs: Option<u64>,
+    /// Rekey on leave: the room moves to a new key after a member leaves (`rol`).
+    pub rekey_on_leave: bool,
     /// Room expiry: when the room ends, in Unix seconds (`exp`).
     pub expires_secs: Option<u64>,
     pub relays: Option<String>,
@@ -781,6 +783,11 @@ pub fn create_room(caps: RoomCaps) -> Result<(), String> {
     match caps.ttl_secs {
         Some(secs) => params.set("ttl", &secs.to_string()),
         None => params.remove("ttl"),
+    }
+    if caps.rekey_on_leave {
+        params.set("rol", "1");
+    } else {
+        params.remove("rol");
     }
     match caps.expires_secs {
         Some(secs) => params.set("exp", &secs.to_string()),

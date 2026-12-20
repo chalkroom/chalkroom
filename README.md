@@ -118,6 +118,7 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 - **Verify a member**: 🔐 next to a member shows seven pictures made from both of your session keys and the room. Ask them to open the same dialog for you and read theirs aloud, in voice or over another channel you trust (not in the chat itself). Same pictures in the same order: the name on your screen really is the person you are talking to, and not someone else who got the link and took that name. **They match** marks the member with ✓ on your screen only; nothing is sent. The mark lasts until either of you reloads (a reload is a new identity) and survives a kick or **🔄 New Link**.
 - **Disappearing messages**: when creating a room, pick how long messages live (5 minutes to 7 days; off by default). The room shows ⏳ with the time. Every member's tab then drops each message, file card and private message that long after it was sent, stops serving the file, and stops handing the message to newcomers, so someone who joins later never receives it. It can't be changed for a room afterwards. It is enforced by unmodified clients on their own clocks: anyone present can copy what they see, and a modified app could keep its copy.
 - **Room expiry**: when creating a room, pick when it ends (1 hour to 30 days; no end date by default). The room shows ⌛ with the time left. At that moment every member's tab erases its copy, leaves and shows *This room has ended*, and the link opens nothing from then on. It is fixed for the room, kept by a rotated link, and each tab goes by its own clock.
+- **New room key when someone leaves**: a box on the create form (off by default). About 20 seconds after a member leaves, an admin's tab moves everyone still in the room to a new link, exactly as **🔄 New Link** does, so someone who left can't read what follows. The room shows 🔁. Invite links shared earlier stop working each time: copy the link again to invite. A member who only reloads is back within those 20 seconds and moves along; someone who closes the tab and comes back later needs a new invite. It needs an admin in the room, and an admin who is alone waits until someone joins.
 
 ### Voice Lounge
 
@@ -258,6 +259,7 @@ Everything after `#` stays in the browser and is never sent to any server.
 | `ask` | `ask=1` | Waiting room: the link only lets people ask; an admin lets each one in |
 | `ttl` | `ttl=3600` | Disappearing messages: every tab drops each message and file this many seconds after it was sent (10 seconds to 366 days) |
 | `exp` | `exp=1900000000` | Room expiry: the moment (Unix time in seconds) from which every tab erases the room and leaves, and the link no longer opens it |
+| `rol` | `rol=1` | New room key when someone leaves: an admin's tab rotates the link about 20 seconds after each departure (rooms with an admin key only) |
 
 ### When Members Can't Connect Directly (NAT)
 

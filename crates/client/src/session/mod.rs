@@ -238,6 +238,8 @@ struct Inner {
     /// Admin succession: seniority, the heir we handed the secret to, our dormant copy.
     succession: RefCell<Succession>,
     heir_check_queued: Cell<bool>,
+    /// Rekey on leave: a member left, and the room moves to a new key once this is due.
+    leave_rekey: RefCell<protocol::room::LeaveRekey>,
     rekeying: Cell<bool>,
     /// An admin wiped the room (the signed envelope): nothing more is taken in, and we
     /// leave in a moment. A member linking with us until then is handed it.
@@ -394,6 +396,7 @@ impl RoomSession {
                 admin_key: RefCell::new(admin_key.map(Rc::new)),
                 succession: RefCell::new(Succession::new(first_seen, hold_until as u64)),
                 heir_check_queued: Cell::new(false),
+                leave_rekey: RefCell::new(Default::default()),
                 rekeying: Cell::new(false),
                 wiped: RefCell::new(None),
                 quiet_until: if migrated { started_at + MIGRATION_QUIET_MS } else { 0.0 },
@@ -1044,6 +1047,7 @@ impl RoomSession {
             if let Some(name) = self.inner.names.borrow().get(pubkey).cloned() {
                 self.push_notice(Notice::Left(name));
             }
+            self.note_departure();
             self.member_gone(pubkey);
         }
         self.inner.roster.borrow_mut().remove(pubkey);
@@ -1118,6 +1122,9 @@ impl RoomSession {
             if let Some(name) = names.get(pk) {
                 notices.push(Notice::Left(name.clone()));
             }
+        }
+        if !departed.is_empty() {
+            self.note_departure();
         }
         drop(names);
 
@@ -1405,6 +1412,7 @@ impl RoomSession {
             s.tunnel_tick();
             s.sync_tick();
             s.succession_tick();
+            s.leave_rekey_tick();
             s.door_tick();
             s.expire_tick();
             s.zip_tick();

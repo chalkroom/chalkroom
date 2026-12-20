@@ -2,7 +2,7 @@
 
 Feature ideas not yet planned. Each must keep the invariants in `AGENTS.md` (RAM only, no server in the path, rules enforced by honest clients).
 
-Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27), join muted and the typing switch (Phase 28), downloads from several holders at once (Phase 29), voice through a mutual member (Phase 30), relayed links shown and retried (Phase 31), chalkroom-host without options (Phase 32), Markdown, search and per-member volume (Phase 33), replies, pins, polls, raised hands and folder refresh (Phase 34), room expiry (Phase 35).
+Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27), join muted and the typing switch (Phase 28), downloads from several holders at once (Phase 29), voice through a mutual member (Phase 30), relayed links shown and retried (Phase 31), chalkroom-host without options (Phase 32), Markdown, search and per-member volume (Phase 33), replies, pins, polls, raised hands and folder refresh (Phase 34), room expiry (Phase 35), rekey on leave (Phase 36).
 
 ## Closing known limits
 
@@ -12,7 +12,6 @@ Built since this list was written, so not listed below: waiting room (Phase 21),
 
 ## Privacy and security
 
-- **Rekey on leave**: rotate the room key automatically when someone leaves, so a former member can't read what follows.
 - **Post-quantum seals**: hybrid ML-KEM + ECDH for DMs, grants and the admin secret (the room key is symmetric already).
 - **Relay-free pairing**: two phones exchange offer and answer as QR codes, for rooms with no relay at all.
 

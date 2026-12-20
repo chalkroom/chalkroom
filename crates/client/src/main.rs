@@ -108,6 +108,7 @@ fn App() -> impl IntoView {
     let (voice_cap_input, set_voice_cap_input) = signal(DEFAULT_VOICE_CAP.to_string());
     let (video_cap_input, set_video_cap_input) = signal(DEFAULT_VIDEO_CAP.to_string());
     let (hide_ip_input, set_hide_ip_input) = signal(false);
+    let (rekey_leave_input, set_rekey_leave_input) = signal(false);
     // Typed at creation or on the join screen; cleared once stretched.
     let (password_input, set_password_input) = signal(String::new());
     // Creating a password room is opt-in: the box exists only while this is ticked, so a
@@ -681,6 +682,7 @@ fn App() -> impl IntoView {
             voice: parse_cap(Some(&voice_cap_input.get_untracked()), DEFAULT_VOICE_CAP),
             video: parse_cap(Some(&video_cap_input.get_untracked()), DEFAULT_VIDEO_CAP),
             hide_ip: hide_ip_input.get_untracked(),
+            rekey_on_leave: rekey_leave_input.get_untracked(),
             password: password_wanted.get_untracked() && !password_input.get_untracked().trim().is_empty(),
             ask: ask_input.get_untracked(),
             ttl_secs: Some(ttl_input.get_untracked()).filter(|secs| *secs > 0),
@@ -1695,6 +1697,7 @@ fn App() -> impl IntoView {
         let end = RoomParams::from_fragment(&current_fragment()).expires_ms?;
         Some((end, end.saturating_sub(clock.get())))
     };
+    let rekeys_on_leave = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.rekeys_on_leave()));
     let asks_to_join = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.asks_to_join()));
     // Someone new at the door: the same chime as a mention.
     Effect::new(move |previous: Option<usize>| {
@@ -1842,6 +1845,18 @@ fn App() -> impl IntoView {
                         </label>
                         {move || hide_ip_input.get().then(|| view! {
                             <p class="lobby-hint">{move || t(lang.get(), "hide_ip_hint")}</p>
+                        })}
+                        <label class="lobby-check" for="rekey-leave-checkbox">
+                            <input
+                                type="checkbox"
+                                id="rekey-leave-checkbox"
+                                prop:checked=move || rekey_leave_input.get()
+                                on:change=move |ev| set_rekey_leave_input.set(event_target_checked(&ev))
+                            />
+                            <span>{move || t(lang.get(), "rekey_leave_label")}</span>
+                        </label>
+                        {move || rekey_leave_input.get().then(|| view! {
+                            <p class="lobby-hint">{move || t(lang.get(), "rekey_leave_hint")}</p>
                         })}
                         <label class="lobby-check" for="password-checkbox">
                             <input
@@ -2458,6 +2473,11 @@ fn App() -> impl IntoView {
                     {move || room_time_left().map(|(end, left)| view! {
                         <span class="history-badge exp-badge" data-ends=end.to_string() title=move || t(lang.get(), "exp_badge_title")>
                             {format!("⌛ {}", state::time_left_label(left))}
+                        </span>
+                    })}
+                    {move || rekeys_on_leave().then(|| view! {
+                        <span class="history-badge rekey-leave-badge" title=move || t(lang.get(), "rekey_leave_badge_title")>
+                            {move || t(lang.get(), "rekey_leave_badge")}
                         </span>
                     })}
                     {move || asks_to_join().then(|| view! {

@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 impl RoomSession {
     /// The members present, us included, as the roster holds them.
-    fn present_members(&self) -> Vec<Member> {
+    pub(super) fn present_members(&self) -> Vec<Member> {
         let present = self.inner.present.borrow();
         self.inner.roster.borrow().members().filter(|m| present.contains(&m.pubkey)).cloned().collect()
     }

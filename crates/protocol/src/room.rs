@@ -383,6 +383,39 @@ pub struct RoomParams {
     /// Room expiry (`exp`, Unix seconds in the link): from that moment (ms here) every tab
     /// erases its copy and leaves, and nobody enters with the link. `None`: no end date.
     pub expires_ms: Option<u64>,
+    /// Rekey on leave (`rol=1`): after a member leaves, an admin moves everyone still
+    /// there to a new room key. Needs the room's admin pubkey, so never set without one.
+    pub rekey_on_leave: bool,
+}
+
+/// Rekey on leave: how long after a departure the room is moved to a new key. Long enough
+/// for a member who reloads to be back in (and get the new key), short for a former member.
+pub const LEAVE_REKEY_DELAY_MS: u64 = 20_000;
+
+/// Rekey on leave, as each tab keeps it: when the rekey after a departure is due.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct LeaveRekey {
+    due: Option<u64>,
+}
+
+impl LeaveRekey {
+    /// A member left at `now`. A departure already waiting keeps its time: later ones
+    /// never push the rekey back.
+    pub fn note_departure(&mut self, now: u64) {
+        self.due.get_or_insert(now + LEAVE_REKEY_DELAY_MS);
+    }
+
+    pub fn is_due(&self, now: u64) -> bool {
+        self.due.is_some_and(|due| now >= due)
+    }
+
+    pub fn is_waiting(&self) -> bool {
+        self.due.is_some()
+    }
+
+    pub fn clear(&mut self) {
+        self.due = None;
+    }
 }
 
 /// The earliest and latest moment a room may be set to end, in Unix seconds (2020 to 2100):
@@ -444,6 +477,7 @@ impl RoomParams {
             ask_to_join: params.get("ask") == Some("1") && params.get("adm").is_some(),
             ttl_ms: parse_ttl(params.get("ttl")),
             expires_ms: parse_exp(params.get("exp")),
+            rekey_on_leave: params.get("rol") == Some("1") && params.get("adm").is_some(),
         }
     }
 }
@@ -782,6 +816,19 @@ mod tests {
         for bad in ["#room=r", "#room=r&exp=0", "#room=r&exp=soon", "#room=r&exp=-1", "#room=r&exp=1900000000000", "#room=r&exp=1.9e9"] {
             assert_eq!(RoomParams::from_fragment(&FragmentParams::parse(bad)).expires_ms, None, "{bad}");
         }
+        assert!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&adm=a&rol=1")).rekey_on_leave);
+        for bad in ["#room=r&rol=1", "#room=r&adm=a", "#room=r&adm=a&rol=0", "#room=r&adm=a&rol=yes"] {
+            assert!(!RoomParams::from_fragment(&FragmentParams::parse(bad)).rekey_on_leave, "{bad}");
+        }
+        let mut rekey = LeaveRekey::default();
+        assert!(!rekey.is_due(u64::MAX) && !rekey.is_waiting());
+        rekey.note_departure(1_000);
+        rekey.note_departure(15_000);
+        assert!(rekey.is_waiting());
+        assert!(!rekey.is_due(1_000 + LEAVE_REKEY_DELAY_MS - 1));
+        assert!(rekey.is_due(1_000 + LEAVE_REKEY_DELAY_MS));
+        rekey.clear();
+        assert!(!rekey.is_due(u64::MAX));
         assert!(!room_expired(None, u64::MAX));
         assert!(!room_expired(Some(1000), 999));
         assert!(room_expired(Some(1000), 1000));

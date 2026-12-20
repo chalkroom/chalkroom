@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -103,7 +103,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (18, "1e41e69825f38b2b221fa60cbb4fc744e617da936ed13a1e4867bd99e66a6450");
+    const RECORDED: (u32, &str) = (19, "cd61ca5a6f909a8febe97b1f2819691f6fe8614357f2638a1aaa770d207fb024");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -438,12 +438,13 @@ mod tests {
         ));
         // Verify a member: the code two members compare. Disappearing messages: the limits.
         wire.push(format!(
-            "{:?} {} {} {} {}",
+            "{:?} {} {} {} {} {}",
             crate::verify::safety_code("adm", "a", "b"),
             crate::room::MIN_TTL_SECS,
             crate::room::MAX_TTL_SECS,
             crate::room::MIN_EXP_SECS,
-            crate::room::MAX_EXP_SECS
+            crate::room::MAX_EXP_SECS,
+            crate::room::LEAVE_REKEY_DELAY_MS
         ));
         // Voice through a mutual member: the packet, its key and its limits.
         {

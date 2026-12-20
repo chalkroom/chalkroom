@@ -34,11 +34,12 @@ export async function newMember(browser, label) {
 }
 
 /** Create a room from the lobby. Returns the creator's URL, which is the admin link. */
-export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask, ttl, exp } = {}) {
+export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask, ttl, exp, rekeyOnLeave } = {}) {
   await page.goto('/');
   await page.locator('#create-room-btn').waitFor();
   if (name !== undefined) await page.locator('#name-input').fill(name);
   if (hideIp) await page.locator('#hide-ip-checkbox').check();
+  if (rekeyOnLeave) await page.locator('#rekey-leave-checkbox').check();
   if (ask) await page.locator('#lobby-on').check();
   if (ttl !== undefined) await page.locator('#ttl-select').selectOption(String(ttl));
   if (exp !== undefined) await page.locator('#exp-select').selectOption(String(exp));
