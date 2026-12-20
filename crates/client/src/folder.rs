@@ -362,8 +362,10 @@ pub fn staged_chip(lang: ReadSignal<crate::i18n::Language>, staged: RwSignal<Vec
     use crate::i18n::t;
     let key = item.key;
     let (files, size) = (item.picked.files, item.picked.size);
+    // Without a directory handle (Firefox, Safari, some drops) the folder is read once.
+    let snapshot = matches!(item.picked.source, Source::Snapshot(_));
     view! {
-        <div class="attachment-chip folder-chip" data-ready="true">
+        <div class="attachment-chip folder-chip" data-ready="true" data-live=(!snapshot).to_string()>
             <span class="attachment-icon">"📁"</span>
             <span class="attachment-name" dir="auto">{item.picked.name.clone()}</span>
             <span class="attachment-size">{move || format!("({})", summary(lang.get(), files, size))}</span>
@@ -371,6 +373,9 @@ pub fn staged_chip(lang: ReadSignal<crate::i18n::Language>, staged: RwSignal<Vec
                 on:click=move |_| staged.update(|s| s.retain(|i| i.key != key))>
                 "✕"
             </button>
+            {snapshot.then(|| view! {
+                <span class="folder-snapshot-note">{move || t(lang.get(), "folder_snapshot_note")}</span>
+            })}
         </div>
     }
 }

@@ -65,6 +65,9 @@ test('a shared folder is one card; members browse it and pull single files, byte
   await ana.page.setInputFiles('#folder-input-hidden', dir);
   await expect(ana.page.locator('.folder-chip')).toContainText('Trip');
   await expect(ana.page.locator('.folder-chip')).toContainText('4 files');
+  // Picked this way the folder is read once: the chip says later changes won't be included.
+  await expect(ana.page.locator('.folder-chip')).toHaveAttribute('data-live', 'false');
+  await expect(ana.page.locator('.folder-chip .folder-snapshot-note')).toBeVisible();
   // And says it isn't sent yet, with Send marked as the next step.
   await expect(ana.page.locator('.staged-hint')).toBeVisible();
   await expect(ana.page.locator('footer.input-bar .send-btn')).toHaveClass(/attention/);
@@ -208,6 +211,9 @@ test('a folder picked as a live handle shows new and changed files', async ({ br
 
   await ana.page.locator('.folder-btn').click();
   await expect(ana.page.locator('.folder-chip')).toContainText('2 files');
+  // A live handle is read again at every listing: no snapshot note.
+  await expect(ana.page.locator('.folder-chip')).toHaveAttribute('data-live', 'true');
+  await expect(ana.page.locator('.folder-chip .folder-snapshot-note')).toHaveCount(0);
   await ana.page.locator('footer.input-bar .send-btn').click();
 
   await bo.page.locator('.folder-card .folder-browse-btn').click();

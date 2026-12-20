@@ -2327,6 +2327,16 @@ select.lobby-input {
   overflow-y: auto;
 }
 
+.folder-chip {
+  flex-wrap: wrap;
+}
+
+.folder-snapshot-note {
+  flex-basis: 100%;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
 .staged-hint {
   width: 100%;
   flex-shrink: 0;
