@@ -41,7 +41,7 @@ async function room(browser, names) {
 async function shareFolder(page, dir, caption) {
   await page.setInputFiles('#folder-input-hidden', dir);
   await expect(page.locator('.folder-chip')).toContainText(path.basename(dir));
-  if (caption) await page.locator('footer.input-bar input').fill(caption);
+  if (caption) await page.locator('footer.input-bar textarea').fill(caption);
   await page.locator('footer.input-bar .send-btn').click();
   await expect(page.locator('.folder-chip')).toHaveCount(0);
   await expect(page.locator('.staged-hint')).toHaveCount(0);

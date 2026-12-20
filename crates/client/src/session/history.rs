@@ -108,6 +108,23 @@ impl RoomSession {
                         }
                     });
                 }
+                // Like reactions: read live by the row, which is not rebuilt.
+                Effect::Pinned(target) => {
+                    let pinned = self.inner.log.borrow().view(&target).is_some_and(|view| view.pinned);
+                    self.inner.signals.messages.update(|msgs| {
+                        if let Some(m) = msgs.iter_mut().find(|m| m.id == target) {
+                            m.pinned = pinned;
+                        }
+                    });
+                }
+                Effect::Voted(target) => {
+                    let votes = self.inner.log.borrow().view(&target).map(|view| view.votes).unwrap_or_default();
+                    self.inner.signals.messages.update(|msgs| {
+                        if let Some(poll) = msgs.iter_mut().find(|m| m.id == target).and_then(|m| m.poll.as_mut()) {
+                            poll.votes = votes;
+                        }
+                    });
+                }
                 // Live withdrawals go through `on_file_message`, which also stops a download.
                 Effect::Withdrawn(target) if mode == Mode::History => {
                     self.set_file_status(&target, FileTransferStatus::Withdrawn);
@@ -143,7 +160,7 @@ impl RoomSession {
             RoomBody::Edit { text, .. } => Some(text.clone()),
             _ => None,
         });
-        let (withdrawn, reactions) = (view.withdrawn, view.reactions);
+        let (withdrawn, reactions, pinned, votes) = (view.withdrawn, view.reactions, view.pinned, view.votes);
         drop(log);
         let author = root.author.clone();
         let time = match mode {
@@ -151,7 +168,7 @@ impl RoomSession {
             Mode::History => clock_time(root.ts),
         };
         match &root.body {
-            RoomBody::Chat { text } => {
+            RoomBody::Chat { text, reply_to } => {
                 let text = edited.clone().unwrap_or_else(|| text.clone());
                 let mentions_me = self.mentions_me(&author, &text);
                 if mode == Mode::Live {
@@ -170,6 +187,26 @@ impl RoomSession {
                     reactions,
                     edited: edited.is_some(),
                     mentions_me,
+                    reply_to: reply_to.clone(),
+                    pinned,
+                    ..Default::default()
+                })
+            }
+            RoomBody::Poll { question, options } => {
+                if mode == Mode::Live {
+                    self.stop_typing(&author);
+                }
+                Some(ChatMessageUi {
+                    id: root.id.clone(),
+                    is_self: author == self.inner.me,
+                    author,
+                    // Found by search and quoted by replies and pins like any message.
+                    text: question.clone(),
+                    time,
+                    ts: root.ts,
+                    reactions,
+                    pinned,
+                    poll: Some(crate::state::PollUi { question: question.clone(), options: options.clone(), votes }),
                     ..Default::default()
                 })
             }
@@ -177,6 +214,7 @@ impl RoomSession {
                 let mut row = self.file_card_row(&root, withdrawn, mode == Mode::Live)?;
                 row.time = time;
                 row.reactions = reactions;
+                row.pinned = pinned;
                 Some(row)
             }
             _ => None,
@@ -186,7 +224,8 @@ impl RoomSession {
     /// A live message the log refused (too large, or dated outside what it keeps).
     fn show_unlogged(&self, envelope: &RoomEnvelope) {
         match &envelope.body {
-            RoomBody::Chat { text } => {
+            RoomBody::Chat { text, reply_to } => {
+                let reply_to = reply_to.clone();
                 let mentions_me = self.mentions_me(&envelope.author, text);
                 self.stop_typing(&envelope.author);
                 if mentions_me {
@@ -200,6 +239,7 @@ impl RoomSession {
                     time: current_time_string(),
                     ts: envelope.ts,
                     mentions_me,
+                    reply_to,
                     ..Default::default()
                 });
             }
@@ -220,7 +260,7 @@ impl RoomSession {
             RoomBody::Edit { target, text } => {
                 let mentions_me = self.mentions_me(&author, text);
                 self.inner.signals.messages.update(|msgs| {
-                    if let Some(m) = msgs.iter_mut().find(|m| m.id == *target && m.author == author && m.file.is_none()) {
+                    if let Some(m) = msgs.iter_mut().find(|m| m.id == *target && m.author == author && m.file.is_none() && m.poll.is_none()) {
                         m.text = text.clone();
                         m.edited = true;
                         m.mentions_me = mentions_me;

@@ -6,6 +6,7 @@ mod held_media;
 mod i18n;
 mod ice;
 mod layout;
+mod markdown;
 mod media;
 mod media_card;
 mod mesh;
@@ -78,6 +79,8 @@ enum Screen {
     Removed,
     /// An admin wiped the room for everyone: this tab's copy is erased and it left.
     Wiped,
+    /// The room's end date passed: this tab's copy is erased and it left (or never entered).
+    Expired,
     /// A waiting room: this tab asked to be let in and waits for an admin's answer.
     Waiting,
     /// An admin declined to let this tab in.
@@ -91,7 +94,14 @@ fn App() -> impl IntoView {
         update_document_direction(lang.get());
     });
 
-    let initial_screen = if read_credentials().is_some() { Screen::Join } else { Screen::Create };
+    let link_expired = || {
+        protocol::room::room_expired(RoomParams::from_fragment(&current_fragment()).expires_ms, js_sys::Date::now() as u64)
+    };
+    let initial_screen = match read_credentials() {
+        Some(_) if link_expired() => Screen::Expired,
+        Some(_) => Screen::Join,
+        None => Screen::Create,
+    };
     let (screen, set_screen) = signal(initial_screen);
     let (name_input, set_name_input) = signal(random_name());
     let (cap_input, set_cap_input) = signal(DEFAULT_MEMBER_CAP.to_string());
@@ -129,6 +139,70 @@ fn App() -> impl IntoView {
 
     let (status, set_status) = signal(ConnectionStatus::Idle);
     let (messages, set_messages) = signal(Vec::<ChatMessageUi>::new());
+    // Search over the messages this tab holds: nothing is sent or kept beyond the box.
+    let (show_search, set_show_search) = signal(false);
+    let (search_query, set_search_query) = signal(String::new());
+    // Which match is shown, counted from the newest.
+    let (search_at, set_search_at) = signal(0usize);
+    let search_hits = Memo::new(move |_| {
+        if !show_search.get() {
+            return Vec::new();
+        }
+        messages.with(|m| state::search_hits(m, &search_query.get()))
+    });
+    let search_current = Memo::new(move |_| {
+        search_hits.with(|hits| hits.len().checked_sub(1).map(|last| hits[last - search_at.get().min(last)].clone()))
+    });
+    let search_step = move |older: bool| {
+        let total = search_hits.with(|h| h.len());
+        if total > 0 {
+            set_search_at.update(|at| *at = if older { (*at + 1) % total } else { (*at + total - 1) % total });
+        }
+    };
+    let close_search = move || {
+        set_show_search.set(false);
+        set_search_query.set(String::new());
+        set_search_at.set(0);
+    };
+    let search_box = NodeRef::<leptos::html::Input>::new();
+    Effect::new(move |_| {
+        if show_search.get() {
+            request_animation_frame(move || {
+                if let Some(input) = search_box.get_untracked() {
+                    let _ = input.focus();
+                }
+            });
+        }
+    });
+    // Bring the match into view.
+    Effect::new(move |_| {
+        if let Some(id) = search_current.get() {
+            scroll_to_row(id);
+        }
+    });
+    // Replies, pins and polls. `replying`: the message the next one answers. `flash`: the
+    // row a reply quote or a pin just jumped to.
+    let replying = RwSignal::new(Option::<String>::None);
+    let flash = RwSignal::new(Option::<String>::None);
+    let show_pins = RwSignal::new(false);
+    let show_poll = RwSignal::new(false);
+    let poll_question = RwSignal::new(String::new());
+    let poll_options = RwSignal::new(vec![String::new(), String::new()]);
+    let jump_to = move |id: String| {
+        flash.set(Some(id.clone()));
+        scroll_to_row(id.clone());
+        set_timeout(
+            move || {
+                if flash.with_untracked(|f| f.as_deref() == Some(id.as_str())) {
+                    flash.set(None);
+                }
+            },
+            std::time::Duration::from_millis(1600),
+        );
+    };
+    let pinned_rows = Memo::new(move |_| {
+        messages.with(|msgs| msgs.iter().filter(|m| m.pinned).map(|m| (m.id.clone(), m.author.clone(), state::snippet(m))).collect::<Vec<_>>())
+    });
     // The room's chat log (signed originals, synced with members): RAM only, carried across
     // rekeys, emptied on a fresh entry or removal.
     let chat_log = StoredValue::new_local(Rc::new(RefCell::new(ChatLog::new())));
@@ -142,6 +216,25 @@ fn App() -> impl IntoView {
     let (connected_relays, set_connected_relays) = signal(0usize);
     let (relay_standby, set_relay_standby) = signal(false);
     let (input_text, set_input_text) = signal(String::new());
+    // The message box grows with its text, up to the height its style allows.
+    let message_box = NodeRef::<leptos::html::Textarea>::new();
+    Effect::new(move |_| {
+        input_text.track();
+        request_animation_frame(move || {
+            if let Some(el) = message_box.get_untracked() {
+                let style = web_sys::HtmlElement::style(&el);
+                let _ = style.set_property("height", "auto");
+                let _ = style.set_property("height", &format!("{}px", el.scroll_height() + 2));
+            }
+        });
+    });
+    let focus_message_box = move || {
+        request_animation_frame(move || {
+            if let Some(el) = message_box.get_untracked() {
+                let _ = el.focus();
+            }
+        });
+    };
     let (show_qr, set_show_qr) = signal(false);
     let (show_relays, set_show_relays) = signal(false);
     let (show_members, set_show_members) = signal(false);
@@ -177,10 +270,22 @@ fn App() -> impl IntoView {
     let (ask_input, set_ask_input) = signal(false);
     // Disappearing messages: the lifetime picked for a new room, in seconds (0 = they stay).
     let (ttl_input, set_ttl_input) = signal(0u64);
+    // Room expiry: how long a new room lasts, in seconds (0 = no end date).
+    let (exp_input, set_exp_input) = signal(0u64);
     // Verify a member: who this person verified, and whose code is on screen. RAM only.
     let verify = state::Verify { verified: RwSignal::new(std::collections::HashSet::new()), target: RwSignal::new(None) };
     provide_context(verify);
+    // Per-member volume: how loud each member sounds here. RAM only.
+    let volumes = state::Volumes { levels: RwSignal::new(HashMap::new()), open: RwSignal::new(None) };
+    provide_context(volumes);
     let (expired, set_expired) = signal(Vec::<String>::new());
+    // Shared folders read again: requests shown to the sharer, and what this tab asked.
+    let folder_refresh = state::FolderRefresh {
+        asks: RwSignal::new(HashMap::new()),
+        asked: RwSignal::new(HashSet::new()),
+        picking: RwSignal::new(None),
+    };
+    provide_context(folder_refresh);
     let (agent_status, set_agent_status) = signal(AgentStatus::Off);
     let (agent_monitors, set_agent_monitors) = signal(None::<(Vec<MonitorInfo>, Option<u32>)>);
     let (agent_warning, set_agent_warning) = signal(None::<String>);
@@ -357,6 +462,7 @@ fn App() -> impl IntoView {
             file_holders,
             mesh: set_mesh,
             expired: set_expired,
+            folder_asks: folder_refresh.asks,
         };
         set_room_id_sig.set(room_id.clone());
         match RoomSession::start(room_id, key, my_name.get_value(), signals, carry, host_ice.get_value(), hide_my_ip.get_untracked(), door) {
@@ -502,6 +608,16 @@ fn App() -> impl IntoView {
         captions.clear_room();
         verify.verified.update(|v| v.clear());
         verify.target.set(None);
+        volumes.levels.update(|v| v.clear());
+        volumes.open.set(None);
+        media::clear_member_volumes();
+        close_search();
+        folder_refresh.asks.update(|asks| asks.clear());
+        folder_refresh.asked.update(|asked| asked.clear());
+        folder_refresh.picking.set(None);
+        replying.set(None);
+        show_pins.set(false);
+        show_poll.set(false);
         recorder.reset();
         staging::clear(staged);
         staged_folders.update(|s| s.clear());
@@ -530,6 +646,35 @@ fn App() -> impl IntoView {
         }
     });
 
+    // Room expiry: the clock is looked at every two seconds; once the link's end date has
+    // passed this tab leaves, erases its copy and says so. Each tab does this on its own.
+    let (clock, set_clock) = signal(js_sys::Date::now() as u64);
+    let _ = set_interval_with_handle(
+        move || {
+            set_clock.set(js_sys::Date::now() as u64);
+            let live = matches!(screen.get_untracked(), Screen::Join | Screen::Room | Screen::Waiting);
+            if !live || !link_expired() {
+                return;
+            }
+            waiting.with_value(|w| if let Some(w) = w { w.close() });
+            session_ref.with_value(|session| {
+                if let Some(session) = session {
+                    session.leave();
+                }
+            });
+            erase_room_copy();
+            set_messages.set(Vec::new());
+            set_dms.set(HashMap::new());
+            set_dm_unread.set(HashMap::new());
+            set_dm_open.set(None);
+            set_mention_count.set(0);
+            set_input_text.set(String::new());
+            set_show_qr.set(false);
+            set_screen.set(Screen::Expired);
+        },
+        std::time::Duration::from_secs(2),
+    );
+
     let create_and_enter = move || {
         let caps = RoomCaps {
             members: parse_cap(Some(&cap_input.get_untracked()), DEFAULT_MEMBER_CAP),
@@ -539,6 +684,7 @@ fn App() -> impl IntoView {
             password: password_wanted.get_untracked() && !password_input.get_untracked().trim().is_empty(),
             ask: ask_input.get_untracked(),
             ttl_secs: Some(ttl_input.get_untracked()).filter(|secs| *secs > 0),
+            expires_secs: Some(exp_input.get_untracked()).filter(|secs| *secs > 0).map(|secs| (js_sys::Date::now() / 1000.0) as u64 + secs),
             relays: match (relay_mode.get_untracked(), custom_relays.get_untracked()) {
                 (RelayMode::Public, _) => None,
                 (mode, Some(urls)) => Some(format_relay_list(&urls, mode == RelayMode::CustomWithPublic)),
@@ -592,8 +738,11 @@ fn App() -> impl IntoView {
                 return;
             };
             if files.is_empty() && folders.is_empty() {
-                match session.send_chat(&text) {
-                    Ok(()) => set_input_text.set(String::new()),
+                match session.send_chat(&text, replying.get_untracked().as_deref()) {
+                    Ok(()) => {
+                        set_input_text.set(String::new());
+                        replying.set(None);
+                    }
                     Err(err) => log::warn!("Failed to send: {err}"),
                 }
                 return;
@@ -676,12 +825,41 @@ fn App() -> impl IntoView {
     };
     // A picked or dropped folder joins the ones waiting to be sent, once it has been read.
     let stage_folder = move |picked: Option<folder::Picked>| match picked {
+        // Picked again for a card already shared: that card now serves this reading.
+        Some(picked) if folder_refresh.picking.with_untracked(|p| p.is_some()) => {
+            let folder_id = folder_refresh.picking.get_untracked().unwrap_or_default();
+            folder_refresh.picking.set(None);
+            let mut done = false;
+            session_ref.with_value(|session| {
+                if let Some(session) = session {
+                    done = session.refresh_folder(&folder_id, picked);
+                }
+            });
+            set_toast.set(Some(if done { "toast_folder_refreshed" } else { "toast_folder_failed" }));
+        }
         Some(picked) => {
             if !folder::stage(staged_folders, picked) {
                 set_toast.set(Some("toast_too_many_files"));
             }
         }
         None => set_toast.set(Some("toast_folder_failed")),
+    };
+    // Chromium hands over the folder itself (listed live, read-only); elsewhere the browser
+    // hands over the files it holds now.
+    let pick_folder = move || {
+        if folder::has_picker() {
+            wasm_bindgen_futures::spawn_local(async move {
+                if let Some(picked) = folder::pick_live().await {
+                    stage_folder(Some(picked));
+                }
+            });
+        } else if let Some(input) = window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.get_element_by_id("folder-input-hidden"))
+            .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
+        {
+            input.click();
+        }
     };
     // What the message bar shows of the recorder (changes only between modes, not with
     // every level sample).
@@ -1337,6 +1515,28 @@ fn App() -> impl IntoView {
         FileAction::Browse => with_session(&|s| s.open_folder(&file_id)),
         FileAction::Zip => with_session(&|s| s.zip_folder(&file_id)),
         FileAction::ZipCancel => with_session(&|s| s.cancel_folder_zip()),
+        FileAction::Refresh => {
+            folder_refresh.picking.set(Some(file_id));
+            pick_folder();
+        }
+        FileAction::AskRefresh => {
+            let mut sent = false;
+            session_ref.with_value(|session| {
+                if let Some(session) = session {
+                    sent = session.ask_folder_refresh(&file_id);
+                }
+            });
+            if sent {
+                folder_refresh.asked.update(|asked| {
+                    asked.insert(file_id.clone());
+                });
+                // The sharer hears one request a minute from us; the button comes back then.
+                set_timeout(
+                    move || folder_refresh.asked.update(|asked| { asked.remove(&file_id); }),
+                    std::time::Duration::from_secs(60),
+                );
+            }
+        }
     };
     let folder_nav = move |nav: folder::Nav| match nav {
         folder::Nav::Open(path) => with_session(&|s| s.browse_folder(&path)),
@@ -1347,16 +1547,7 @@ fn App() -> impl IntoView {
     let start_edit = move |id: String, text: String| {
         set_editing.set(Some(id));
         set_input_text.set(text);
-        // Next frame: the input shows the text once the view has updated.
-        request_animation_frame(|| {
-            if let Some(input) = window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.query_selector("footer.input-bar input[type=text]").ok().flatten())
-                .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-            {
-                let _ = input.focus();
-            }
-        });
+        focus_message_box();
     };
     let delete_message = move |id: String| {
         let ok = window()
@@ -1497,6 +1688,12 @@ fn App() -> impl IntoView {
     let room_ttl = move || {
         room_id_sig.track();
         RoomParams::from_fragment(&current_fragment()).ttl_ms.map(|ms| ms / 1000)
+    };
+    // Room expiry: what is left of this room's time, from its link.
+    let room_time_left = move || {
+        room_id_sig.track();
+        let end = RoomParams::from_fragment(&current_fragment()).expires_ms?;
+        Some((end, end.saturating_sub(clock.get())))
     };
     let asks_to_join = move || session_ref.with_value(|s| s.as_ref().is_some_and(|s| s.asks_to_join()));
     // Someone new at the door: the same chime as a mention.
@@ -1723,6 +1920,24 @@ fn App() -> impl IntoView {
                         {move || (ttl_input.get() > 0).then(|| view! {
                             <p class="lobby-hint">{move || t(lang.get(), "ttl_hint")}</p>
                         })}
+                        <label class="lobby-select-row" for="exp-select">
+                            <span>{move || t(lang.get(), "exp_label")}</span>
+                            <select id="exp-select" autocomplete="off"
+                                on:change=move |ev| set_exp_input.set(event_target_value(&ev).parse().unwrap_or(0))
+                                prop:value=move || exp_input.get().to_string()>
+                                {state::EXP_CHOICES.iter().map(|secs| {
+                                    let secs = *secs;
+                                    view! {
+                                        <option value=secs.to_string()>
+                                            {move || if secs == 0 { t(lang.get(), "exp_off").to_string() } else { state::ttl_label(secs) }}
+                                        </option>
+                                    }
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        {move || (exp_input.get() > 0).then(|| view! {
+                            <p class="lobby-hint">{move || t(lang.get(), "exp_hint")}</p>
+                        })}
                         {move || cap_is_large().then(|| view! {
                             <p class="lobby-warning">{move || t(lang.get(), "cap_warning")}</p>
                         })}
@@ -1894,6 +2109,28 @@ fn App() -> impl IntoView {
         }
     };
 
+    let expired_view = move || {
+        view! {
+            <div class="lobby">
+                <div class="lobby-card room-expired">
+                    <h2>{move || t(lang.get(), "expired_title")}</h2>
+                    <p class="lobby-desc">{move || t(lang.get(), "expired_desc")}</p>
+                    <button
+                        id="expired-back-btn"
+                        class="btn btn-primary lobby-submit"
+                        on:click=move |_| {
+                            if let Some(win) = window() {
+                                let _ = win.location().set_href(&state::page_base_url());
+                            }
+                        }
+                    >
+                        {move || t(lang.get(), "btn_back_to_start")}
+                    </button>
+                </div>
+            </div>
+        }
+    };
+
     // Asked to be let into a waiting room: until an admin answers (or the tab is closed).
     let waiting_view = move || {
         view! {
@@ -1963,6 +2200,36 @@ fn App() -> impl IntoView {
         };
         let author = msg.author.clone();
         let is_file = msg.file.is_some();
+        let is_poll = msg.poll.is_some();
+        let me = members.with_untracked(|m| m.iter().find(|x| x.link == LinkUi::Me).map(|x| x.pubkey.clone()));
+        // What this message answers, read live: the original may be edited or deleted.
+        let quote = msg.reply_to.clone().map(|target| {
+            let lookup = target.clone();
+            let quoted = Memo::new(move |_| {
+                messages.with(|msgs| msgs.iter().find(|m| m.id == lookup).map(|m| (m.author.clone(), state::snippet(m))))
+            });
+            view! {
+                <button
+                    class="reply-quote"
+                    on:click=move |_| {
+                        if quoted.with_untracked(|q| q.is_some()) {
+                            jump_to(target.clone());
+                        }
+                    }
+                >
+                    {move || match quoted.get() {
+                        Some((author, text)) => view! {
+                            <span class="reply-quote-author" dir="auto">{display_name(&author)}</span>
+                            <span class="reply-quote-text" dir="auto">{text}</span>
+                        }
+                        .into_any(),
+                        None => view! { <span class="reply-quote-gone">{t(lang.get(), "reply_gone")}</span> }.into_any(),
+                    }}
+                </button>
+            }
+        });
+        let poll = msg.poll.clone();
+        let poll_id = msg.id.clone();
         let body = match msg.file {
             Some(file) => {
                 let file_id = file.file_id.clone();
@@ -1981,10 +2248,59 @@ fn App() -> impl IntoView {
                     None => file_card(lang, file, live, msg.text.clone(), msg.author.clone(), members, file_action).into_any(),
                 }
             }
-            None => view! { <div class="message-bubble" dir="auto">{msg.text.clone()}</div> }.into_any(),
+            None => match poll {
+                Some(poll) => {
+                    // Votes are read live: a vote changes the bars, not the row.
+                    let votes = {
+                        let id = poll_id.clone();
+                        Memo::new(move |_| {
+                            messages.with(|msgs| msgs.iter().find(|m| m.id == id).and_then(|m| m.poll.as_ref().map(|p| p.votes.clone())).unwrap_or_default())
+                        })
+                    };
+                    let count_of = move |i: usize| votes.with(|v| v.get(i).map_or(0, Vec::len));
+                    let total = move || votes.with(|v| v.iter().map(Vec::len).sum::<usize>());
+                    let options = poll
+                        .options
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, option)| {
+                            let vote_id = poll_id.clone();
+                            let voter = me.clone();
+                            view! {
+                                <button
+                                    class="poll-option"
+                                    class:mine=move || votes.with(|v| v.get(i).is_some_and(|who| voter.as_ref().is_some_and(|me| who.contains(me))))
+                                    data-option=i.to_string()
+                                    on:click=move |_| with_session(&|s| s.vote(&vote_id, i as u8))
+                                >
+                                    <span class="poll-bar" style=move || format!("width: {}%", (count_of(i) * 100).checked_div(total()).unwrap_or(0))></span>
+                                    <span class="poll-option-text" dir="auto">{option}</span>
+                                    <span class="poll-count">{move || count_of(i)}</span>
+                                </button>
+                            }
+                        })
+                        .collect_view();
+                    view! {
+                        <div class="message-bubble poll-card">
+                            <div class="poll-question" dir="auto">"📊 " {poll.question}</div>
+                            {options}
+                            <div class="poll-total">{move || t_replace_1(lang.get(), "poll_votes", "{n}", &total().to_string())}</div>
+                        </div>
+                    }
+                    .into_any()
+                }
+                None => view! {
+                    <div class="message-bubble" dir="auto">{markdown::render(&msg.text, move || t(lang.get(), "title_copy_code"))}</div>
+                }
+                .into_any(),
+            },
         };
         let id = msg.id.clone();
-        let me = members.with_untracked(|m| m.iter().find(|x| x.link == LinkUi::Me).map(|x| x.pubkey.clone()));
+        let pinned = {
+            let id = id.clone();
+            Memo::new(move |_| messages.with(|msgs| msgs.iter().any(|m| m.id == id && m.pinned)))
+        };
+        let (id_reply, id_pin, id_flash) = (id.clone(), id.clone(), id.clone());
         // Read live: a reaction changes this, not the row (a video playing in it keeps playing).
         let reactions = {
             let id = id.clone();
@@ -1994,15 +2310,34 @@ fn App() -> impl IntoView {
         let text_for_edit = msg.text.clone();
         let is_self = msg.is_self;
         let row_id = id.clone();
+        let found_id = id.clone();
         view! {
-            <div class=row_class data-message-id=row_id>
+            <div
+                class=row_class
+                class:search-current=move || search_current.with(|c| c.as_deref() == Some(found_id.as_str()))
+                class:jump-flash=move || flash.with(|f| f.as_deref() == Some(id_flash.as_str()))
+                data-message-id=row_id
+                data-pinned=move || pinned.get().to_string()
+            >
+                {quote}
                 {body}
                 <div class="message-actions">
+                    <button class="msg-action reply-btn" title=move || t(lang.get(), "title_reply")
+                        on:click=move |_| {
+                            replying.set(Some(id_reply.clone()));
+                            focus_message_box();
+                        }>
+                        "↩️"
+                    </button>
+                    <button class="msg-action pin-btn" title=move || t(lang.get(), if pinned.get() { "title_unpin" } else { "title_pin" })
+                        on:click=move |_| with_session(&|s| s.toggle_pin(&id_pin))>
+                        "📌"
+                    </button>
                     <button class="msg-action react-btn" title=move || t(lang.get(), "title_react")
                         on:click=move |_| set_react_picker.update(|p| *p = if p.as_deref() == Some(id_pick.as_str()) { None } else { Some(id_pick.clone()) })>
                         "😀"
                     </button>
-                    {(is_self && !is_file).then(|| view! {
+                    {(is_self && !is_file && !is_poll).then(|| view! {
                         <button class="msg-action edit-btn" title=move || t(lang.get(), "title_edit")
                             on:click=move |_| start_edit(id_edit.clone(), text_for_edit.clone())>
                             "✏️"
@@ -2051,6 +2386,7 @@ fn App() -> impl IntoView {
                     <span class="message-tag">{format!(" · {}", pubkey_tag(&msg.author))}</span>
                     <span>" • "</span>
                     <span>{msg.time}</span>
+                    {move || pinned.get().then(|| view! { <span class="pinned-mark" title=move || t(lang.get(), "pinned_mark")>" 📌"</span> })}
                     {msg.edited.then(|| view! { <span class="edited-mark">{move || format!(" {}", t(lang.get(), "edited_suffix"))}</span> })}
                 </div>
             </div>
@@ -2087,6 +2423,14 @@ fn App() -> impl IntoView {
                 </div>
                 <div class="bar-actions">
                     <button
+                        id="search-btn"
+                        class="btn btn-secondary search-btn"
+                        on:click=move |_| if show_search.get_untracked() { close_search() } else { set_show_search.set(true) }
+                        title=move || t(lang.get(), "title_search")
+                    >
+                        "🔍"
+                    </button>
+                    <button
                         id="mesh-map-btn"
                         class="btn btn-secondary mesh-map-btn"
                         on:click=move |_| set_show_mesh.set(true)
@@ -2109,6 +2453,11 @@ fn App() -> impl IntoView {
                     {move || room_ttl().map(|secs| view! {
                         <span class="history-badge ttl-badge" title=move || t(lang.get(), "ttl_badge_title")>
                             {format!("⏳ {}", state::ttl_label(secs))}
+                        </span>
+                    })}
+                    {move || room_time_left().map(|(end, left)| view! {
+                        <span class="history-badge exp-badge" data-ends=end.to_string() title=move || t(lang.get(), "exp_badge_title")>
+                            {format!("⌛ {}", state::time_left_label(left))}
                         </span>
                     })}
                     {move || asks_to_join().then(|| view! {
@@ -2215,6 +2564,14 @@ fn App() -> impl IntoView {
                                 title=move || t(lang.get(), "title_mute_speaker")
                             >
                                 {if mine.speaker_muted { "🔈" } else { "🔊" }}
+                            </button>
+                            <button
+                                id="hand-btn"
+                                class=if mine.hand { "btn btn-mute active" } else { "btn btn-mute" }
+                                on:click=move |_| with_session(&|s| s.toggle_hand())
+                                title=move || t(lang.get(), if mine.hand { "title_lower_hand" } else { "title_raise_hand" })
+                            >
+                                "✋"
                             </button>
                             <button
                                 id="captions-btn"
@@ -2384,6 +2741,75 @@ fn App() -> impl IntoView {
                 </div>
             })}
 
+            {move || show_search.get().then(|| view! {
+                <div class="search-bar">
+                    <input
+                        id="search-input"
+                        type="search"
+                        autocomplete="off"
+                        class="search-input"
+                        node_ref=search_box
+                        placeholder=move || t(lang.get(), "search_placeholder")
+                        prop:value=move || search_query.get()
+                        on:input=move |ev| {
+                            let target: HtmlInputElement = event_target(&ev);
+                            set_search_query.set(target.value());
+                            set_search_at.set(0);
+                        }
+                        on:keydown=move |ev| match ev.key().as_str() {
+                            "Enter" => search_step(!ev.shift_key()),
+                            "Escape" => close_search(),
+                            _ => {}
+                        }
+                    />
+                    <span class="search-count" role="status">{move || {
+                        let total = search_hits.with(|h| h.len());
+                        if total > 0 {
+                            format!("{} / {total}", search_at.get().min(total - 1) + 1)
+                        } else if search_query.with(|q| q.trim().is_empty()) {
+                            String::new()
+                        } else {
+                            t(lang.get(), "search_none").to_string()
+                        }
+                    }}</span>
+                    <button id="search-prev-btn" class="btn btn-sm btn-secondary" title=move || t(lang.get(), "title_search_prev")
+                        disabled=move || search_hits.with(|h| h.len() < 2) on:click=move |_| search_step(true)>"▲"</button>
+                    <button id="search-next-btn" class="btn btn-sm btn-secondary" title=move || t(lang.get(), "title_search_next")
+                        disabled=move || search_hits.with(|h| h.len() < 2) on:click=move |_| search_step(false)>"▼"</button>
+                    <button id="search-close-btn" class="btn btn-sm btn-secondary" on:click=move |_| close_search()>"✕"</button>
+                </div>
+            })}
+            {move || {
+                let pins = pinned_rows.get();
+                let latest = pins.last().cloned()?;
+                let open = show_pins.get();
+                let shown = if open { pins.clone() } else { vec![latest] };
+                Some(view! {
+                    <div class="pins-bar" class:open=open>
+                        <button id="pins-toggle" class="pins-toggle" title=move || t(lang.get(), "pins_title")
+                            on:click=move |_| show_pins.update(|open| *open = !*open)>
+                            {format!("📌 {}", pins.len())}
+                        </button>
+                        <div class="pins-list">
+                            {shown.into_iter().map(|(id, author, text)| {
+                                let (jump_id, unpin_id) = (id.clone(), id);
+                                view! {
+                                    <div class="pin-item">
+                                        <button class="pin-jump" on:click=move |_| jump_to(jump_id.clone())>
+                                            <span class="pin-author" dir="auto">{display_name(&author)}</span>
+                                            <span class="pin-text" dir="auto">{text}</span>
+                                        </button>
+                                        {open.then(|| view! {
+                                            <button class="pin-remove" title=move || t(lang.get(), "title_unpin")
+                                                on:click=move |_| with_session(&|s| s.toggle_pin(&unpin_id))>"✕"</button>
+                                        })}
+                                    </div>
+                                }
+                            }).collect_view()}
+                        </div>
+                    </div>
+                })
+            }}
             <div class="room-body">
                 <main
                     class="chat-container"
@@ -2460,6 +2886,23 @@ fn App() -> impl IntoView {
             </div>
             {move || editing.get().is_some().then(|| view! {
                 <div class="editing-hint">{move || t(lang.get(), "editing_hint")}</div>
+            })}
+            {move || replying.get().map(|target| {
+                let quoted = messages.with(|msgs| msgs.iter().find(|m| m.id == target).map(|m| (m.author.clone(), state::snippet(m))));
+                view! {
+                    <div class="reply-bar">
+                        <span class="reply-bar-label">"↩️ " {move || t(lang.get(), "replying_to")}</span>
+                        {match quoted {
+                            Some((author, text)) => view! {
+                                <span class="reply-quote-author" dir="auto">{display_name(&author)}</span>
+                                <span class="reply-quote-text" dir="auto">{text}</span>
+                            }
+                            .into_any(),
+                            None => view! { <span class="reply-quote-gone">{move || t(lang.get(), "reply_gone")}</span> }.into_any(),
+                        }}
+                        <button id="reply-cancel-btn" class="reply-cancel" on:click=move |_| replying.set(None)>"✕"</button>
+                    </div>
+                }
             })}
 
             {move || staged_folders.with(|s| !s.is_empty()).then(|| view! {
@@ -2540,27 +2983,24 @@ fn App() -> impl IntoView {
                         class:is-hidden=move || rec_mode.get() != RecMode::Idle
                         disabled=move || !can_post()
                         on:click=move |_| {
-                            // Chromium hands over the folder itself (listed live, read-only);
-                            // elsewhere the browser hands over the files it holds now.
-                            if folder::has_picker() {
-                                wasm_bindgen_futures::spawn_local(async move {
-                                    if let Some(picked) = folder::pick_live().await {
-                                        stage_folder(Some(picked));
-                                    }
-                                });
-                            } else if let Some(input) = window()
-                                .and_then(|w| w.document())
-                                .and_then(|d| d.get_element_by_id("folder-input-hidden"))
-                                .and_then(|el| el.dyn_into::<HtmlInputElement>().ok())
-                            {
-                                input.click();
-                            }
+                            folder_refresh.picking.set(None);
+                            pick_folder();
                         }
                         title=move || t(lang.get(), "folder_attach_title")
                     >
                         "📁"
                     </button>
                 })}
+                <button
+                    id="poll-btn"
+                    class="btn btn-secondary attach-btn poll-btn"
+                    class:is-hidden=move || rec_mode.get() != RecMode::Idle
+                    disabled=move || !can_post()
+                    on:click=move |_| show_poll.set(true)
+                    title=move || t(lang.get(), "poll_title")
+                >
+                    "📊"
+                </button>
                 {move || match rec_mode.get() {
                     RecMode::Idle => ().into_any(),
                     RecMode::Review => match recorder.phase.get_untracked() {
@@ -2569,9 +3009,13 @@ fn App() -> impl IntoView {
                     },
                     mode => recording_panel(lang, recorder, mode).into_any(),
                 }}
-                <input
-                    type="text"
+                // Enter sends, Shift+Enter starts a new line (code blocks, lists).
+                <textarea
+                    id="message-input"
+                    rows="1"
                     autocomplete="off"
+                    enterkeyhint="send"
+                    node_ref=message_box
                     class:is-hidden=move || rec_mode.get() != RecMode::Idle
                     spellcheck=move || if spellcheck_on.get() { "true" } else { "false" }
                     on:paste=move |ev| {
@@ -2599,7 +3043,7 @@ fn App() -> impl IntoView {
                     }
                     prop:value=move || input_text.get()
                     on:input=move |ev| {
-                        let target: HtmlInputElement = event_target(&ev);
+                        let target: web_sys::HtmlTextAreaElement = event_target(&ev);
                         set_input_text.set(target.value());
                         if typing_on.get_untracked() {
                             with_session(&|s| s.notify_typing());
@@ -2607,15 +3051,20 @@ fn App() -> impl IntoView {
                     }
                     on:keydown=move |ev| {
                         match ev.key().as_str() {
-                            "Enter" => send_message(),
+                            // Not while an input method is still composing a word.
+                            "Enter" if !ev.shift_key() && !ev.is_composing() => {
+                                ev.prevent_default();
+                                send_message();
+                            }
                             "Escape" if editing.get_untracked().is_some() => {
                                 set_editing.set(None);
                                 set_input_text.set(String::new());
                             }
+                            "Escape" => replying.set(None),
                             _ => {}
                         }
                     }
-                />
+                ></textarea>
                 <button
                     class="btn btn-primary send-btn"
                     class:is-hidden=move || show_mic() || rec_mode.get() != RecMode::Idle
@@ -2709,6 +3158,7 @@ fn App() -> impl IntoView {
                 Screen::Full => full_view().into_any(),
                 Screen::Removed => removed_view().into_any(),
                 Screen::Wiped => wiped_view().into_any(),
+                Screen::Expired => expired_view().into_any(),
                 Screen::Waiting => waiting_view().into_any(),
                 Screen::Declined => declined_view().into_any(),
             }}
@@ -2737,6 +3187,84 @@ fn App() -> impl IntoView {
             })}
 
             {move || captions.dialog.get().then(|| captions::dialog(captions, lang))}
+
+            // A new poll: a question and its options.
+            {move || (show_poll.get() && screen.get() == Screen::Room).then(|| {
+                let close = move || {
+                    show_poll.set(false);
+                    poll_question.set(String::new());
+                    poll_options.set(vec![String::new(), String::new()]);
+                };
+                let ready = move || protocol::poll::from_input(&poll_question.get(), &poll_options.get()).is_some();
+                let option_count = Memo::new(move |_| poll_options.with(|o| o.len()));
+                view! {
+                    <div class="modal-backdrop" on:click=move |_| close()>
+                        <div class="modal-content poll-modal" on:click=|ev| ev.stop_propagation()>
+                            <div class="modal-title-row">
+                                <h3>{move || t(lang.get(), "poll_title")}</h3>
+                                <button id="poll-close-btn" class="btn btn-secondary" on:click=move |_| close()>"✕"</button>
+                            </div>
+                            <input
+                                id="poll-question"
+                                type="text"
+                                class="lobby-input"
+                                autocomplete="off"
+                                maxlength=protocol::poll::MAX_QUESTION_CHARS.to_string()
+                                placeholder=move || t(lang.get(), "poll_question")
+                                prop:value=move || poll_question.get()
+                                on:input=move |ev| poll_question.set(event_target_value(&ev))
+                            />
+                            {move || (0..option_count.get()).map(|i| view! {
+                                <input
+                                    type="text"
+                                    class="lobby-input poll-option-input"
+                                    autocomplete="off"
+                                    maxlength=protocol::poll::MAX_OPTION_CHARS.to_string()
+                                    placeholder=move || t_replace_1(lang.get(), "poll_option", "{n}", &(i + 1).to_string())
+                                    prop:value=move || poll_options.with_untracked(|o| o.get(i).cloned().unwrap_or_default())
+                                    on:input=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        poll_options.update(|o| {
+                                            if let Some(slot) = o.get_mut(i) {
+                                                *slot = value;
+                                            }
+                                        });
+                                    }
+                                />
+                            }).collect_view()}
+                            <div class="poll-modal-actions">
+                                <button
+                                    id="poll-add-option"
+                                    class="btn btn-secondary"
+                                    disabled={move || protocol::poll::MAX_OPTIONS <= option_count.get()}
+                                    on:click=move |_| poll_options.update(|o| o.push(String::new()))
+                                >
+                                    {move || t(lang.get(), "poll_add_option")}
+                                </button>
+                                <button
+                                    id="poll-create-btn"
+                                    class="btn btn-primary"
+                                    disabled=move || !ready()
+                                    on:click=move |_| {
+                                        let (question, options) = (poll_question.get_untracked(), poll_options.get_untracked());
+                                        let mut sent = false;
+                                        session_ref.with_value(|session| {
+                                            if let Some(session) = session {
+                                                sent = session.send_poll(&question, &options).is_ok();
+                                            }
+                                        });
+                                        if sent {
+                                            close();
+                                        }
+                                    }
+                                >
+                                    {move || t(lang.get(), "poll_create")}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            })}
 
             // Verify a member: the code both tabs show, compared aloud.
             {move || verify.target.get().filter(|_| screen.get() == Screen::Room).and_then(|pubkey| {
@@ -2848,7 +3376,7 @@ fn App() -> impl IntoView {
                                     view! {
                                         <div class=if line.from_me { "dm-line self" } else { "dm-line peer" }
                                             data-delivery=delivery.map(|(kind, _)| kind)>
-                                            <span class="dm-text" dir="auto">{line.text}</span>
+                                            <div class="dm-text" dir="auto">{markdown::render(&line.text, move || t(lang.get(), "title_copy_code"))}</div>
                                             <span class="dm-time">{line.time}</span>
                                             {delivery.map(|(kind, key)| view! {
                                                 <span class=format!("dm-delivery {kind}")>{move || t_replace_1(lang.get(), key, "{name}", &name.get())}</span>
@@ -3257,6 +3785,10 @@ pub(crate) enum FileAction {
     /// Download a whole shared folder as one zip, and stop doing so.
     Zip,
     ZipCancel,
+    /// Our own snapshot folder: pick it again, so the card serves what it holds now.
+    Refresh,
+    /// Someone's snapshot folder: ask its sharer to do that.
+    AskRefresh,
 }
 
 /// A shared folder's card: what it holds, and Browse (or, for its sharer, Stop sharing).
@@ -3272,6 +3804,16 @@ fn folder_card(
     let id = file.file_id.clone();
     let zip_id = id.clone();
     let files = file.folder.map_or(0, |f| f.files);
+    // Shared as it was at that moment (Firefox, Safari, a dropped folder): it can be read
+    // again by its sharer, on their own or when a member asks.
+    let snapshot = file.folder.is_some_and(|f| !f.live);
+    let refresh = use_context::<state::FolderRefresh>();
+    let (asks_id, asked_id) = (file.file_id.clone(), file.file_id.clone());
+    let asked_by = move || {
+        let who = refresh.map(|r| r.asks.with(|asks| asks.get(&asks_id).cloned().unwrap_or_default())).unwrap_or_default();
+        members.with(|m| who.iter().filter_map(|pk| m.iter().find(|x| x.pubkey == *pk).map(|x| x.name.clone())).collect::<Vec<_>>())
+    };
+    let already_asked = move || refresh.is_some_and(|r| r.asked.with(|asked| asked.contains(&asked_id)));
     let size = file.size;
     let button = move |action: FileAction, class: &'static str, key: &'static str| {
         let id = id.clone();
@@ -3285,18 +3827,39 @@ fn folder_card(
         FileTransferStatus::Sharing { .. } => view! {
             <div class="file-status-row">
                 <span class="file-status-text">{move || t(lang.get(), "folder_shared_room")}</span>
+                {snapshot.then(|| button(FileAction::Refresh, "btn btn-sm btn-secondary folder-refresh-btn", "folder_refresh"))}
                 {button(FileAction::Withdraw, "btn btn-sm btn-danger file-withdraw-btn", "folder_stop")}
             </div>
+            {move || {
+                let names = asked_by();
+                (!names.is_empty()).then(|| view! {
+                    <div class="folder-refresh-asked" role="status" dir="auto">
+                        {move || t_replace_1(lang.get(), "folder_refresh_asked_by", "{name}", &names.join(", "))}
+                    </div>
+                })
+            }}
         }
         .into_any(),
         FileTransferStatus::Offered => {
             let browse = button(FileAction::Browse, "btn btn-sm btn-primary folder-browse-btn", "folder_browse");
+            let ask_id = file.file_id.clone();
+            let asked_label = already_asked.clone();
+            let ask = snapshot.then(|| view! {
+                <button
+                    class="btn btn-sm btn-secondary folder-ask-refresh-btn"
+                    title=move || t(lang.get(), "folder_ask_refresh_title")
+                    disabled=already_asked.clone()
+                    on:click=move |_| on_action(FileAction::AskRefresh, ask_id.clone())
+                >
+                    {move || t(lang.get(), if asked_label() { "folder_refresh_asked" } else { "folder_ask_refresh" })}
+                </button>
+            });
             let who = author.clone();
             let link = move || members.with(|m| m.iter().find(|x| x.pubkey == who).map(|x| (x.link.clone(), x.name.clone())));
             view! {
                 <div class="file-status-row">
                     {move || match link() {
-                        Some((LinkUi::Direct, _)) => view! { {browse.clone()} {folder::zip_controls(lang, zip_id.clone(), on_action)} }.into_any(),
+                        Some((LinkUi::Direct, _)) => view! { {browse.clone()} {folder::zip_controls(lang, zip_id.clone(), on_action)} {ask.clone()} }.into_any(),
                         Some((LinkUi::Away, name)) => view! {
                             <span class="file-status-text file-sender-away" dir="auto">
                                 {move || t_replace_1(lang.get(), "file_sender_away", "{name}", &name)}
@@ -3623,6 +4186,41 @@ pub(crate) fn file_actions(
 /// A lounge member chip: name, mic/video state, speaking highlight, media reachability.
 fn voice_chip(lang: ReadSignal<Language>, member: LoungeMemberUi, speaking: ReadSignal<HashSet<String>>) -> impl IntoView {
     let pubkey = member.pubkey.clone();
+    // Others only: how loud they sound here.
+    let volume = use_context::<state::Volumes>().filter(|_| !member.is_self).map(|volumes| {
+        let (level_pk, open_pk, toggle_pk, set_pk) = (member.pubkey.clone(), member.pubkey.clone(), member.pubkey.clone(), member.pubkey.clone());
+        let level = move || volumes.levels.with(|v| v.get(&level_pk).copied().unwrap_or(100));
+        let level_shown = level.clone();
+        view! {
+            <button
+                class="voice-volume-btn"
+                title=move || t(lang.get(), "title_volume")
+                on:click=move |_| volumes.open.update(|open| *open = if open.as_deref() == Some(toggle_pk.as_str()) { None } else { Some(toggle_pk.clone()) })
+            >
+                "🎚️"
+                {move || { let now = level_shown(); (now != 100).then(|| view! { <span class="voice-volume-level">{format!("{now}%")}</span> }) }}
+            </button>
+            {move || {
+                let (level, set_pk) = (level.clone(), set_pk.clone());
+                volumes.open.with(|open| open.as_deref() == Some(open_pk.as_str())).then(move || view! {
+                    <input
+                        type="range"
+                        class="voice-volume"
+                        min="0"
+                        max="100"
+                        step="5"
+                        prop:value=move || level().to_string()
+                        on:input=move |ev| {
+                            let target: HtmlInputElement = event_target(&ev);
+                            let percent = target.value().parse::<u8>().unwrap_or(100).min(100);
+                            volumes.levels.update(|v| { v.insert(set_pk.clone(), percent); });
+                            media::set_member_volume(&set_pk, percent);
+                        }
+                    />
+                })
+            }}
+        }
+    });
     let video = match member.video {
         VideoKind::None => "none",
         VideoKind::Camera => "camera",
@@ -3634,9 +4232,13 @@ fn voice_chip(lang: ReadSignal<Language>, member: LoungeMemberUi, speaking: Read
             class:self-chip=member.is_self
             data-pubkey=member.pubkey.clone()
             data-mic=if member.mic_muted { "off" } else { "on" }
+            data-hand=member.hand.to_string()
             data-video=video
             data-speaking=move || speaking.with(|s| s.contains(&pubkey)).to_string()
         >
+            {member.hand.then(|| view! {
+                <span class="voice-chip-hand" title=move || t(lang.get(), "hand_raised")>"✋"</span>
+            })}
             <span class="voice-chip-name" dir="auto">{member.name}</span>
             {member.mic_muted.then(|| "🔇")}
             {match member.video {
@@ -3650,6 +4252,7 @@ fn voice_chip(lang: ReadSignal<Language>, member: LoungeMemberUi, speaking: Read
             {member.relayed.then(|| view! {
                 <span class="voice-chip-relayed" title=move || t(lang.get(), "voice_relayed")>"🔀"</span>
             })}
+            {volume}
         </span>
     }
 }
@@ -4326,6 +4929,26 @@ fn audio_option_row(
             })}
         </label>
     }
+}
+
+/// Bring a message's row into view. Ids come from other members, so rows are compared,
+/// never looked up with a selector built from one.
+fn scroll_to_row(id: String) {
+    request_animation_frame(move || {
+        let rows = window().and_then(|w| w.document()).and_then(|d| d.query_selector_all(".message-row").ok());
+        let Some(rows) = rows else {
+            return;
+        };
+        let row = (0..rows.length())
+            .filter_map(|i| rows.get(i))
+            .filter_map(|node| node.dyn_into::<web_sys::Element>().ok())
+            .find(|el| el.get_attribute("data-message-id").as_deref() == Some(id.as_str()));
+        if let Some(row) = row {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Center);
+            row.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
 }
 
 /// One member in the side panel: name, key tag, admin badge, how we reach them, and a

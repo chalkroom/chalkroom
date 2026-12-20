@@ -2,7 +2,7 @@
 
 Feature ideas not yet planned. Each must keep the invariants in `AGENTS.md` (RAM only, no server in the path, rules enforced by honest clients).
 
-Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27), join muted and the typing switch (Phase 28), downloads from several holders at once (Phase 29), voice through a mutual member (Phase 30).
+Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27), join muted and the typing switch (Phase 28), downloads from several holders at once (Phase 29), voice through a mutual member (Phase 30), relayed links shown and retried (Phase 31), chalkroom-host without options (Phase 32), Markdown, search and per-member volume (Phase 33), replies, pins, polls, raised hands and folder refresh (Phase 34), room expiry (Phase 35).
 
 ## Closing known limits
 
@@ -12,7 +12,6 @@ Built since this list was written, so not listed below: waiting room (Phase 21),
 
 ## Privacy and security
 
-- **Room expiry**: `&exp=` in the link, after which every tab wipes itself.
 - **Rekey on leave**: rotate the room key automatically when someone leaves, so a former member can't read what follows.
 - **Post-quantum seals**: hybrid ML-KEM + ECDH for DMs, grants and the admin secret (the room key is symmetric already).
 - **Relay-free pairing**: two phones exchange offer and answer as QR codes, for rooms with no relay at all.
@@ -23,17 +22,11 @@ Built since this list was written, so not listed below: waiting room (Phase 21),
 - **Spatial lounge**: a small 2D map where members drag their avatar and voices pan and fade with distance (Web Audio only, positions gossiped).
 - **Watch party**: play a local video through `captureStream` into the existing video sender, with play/pause/seek synced by signed messages.
 - **Background blur**: local, on the camera track before it is attached.
-- **Push-to-talk.**
-- **Per-member volume**: local only.
-- **Raise hand.**
+- **Push-to-talk**: only as an option that is off by default; joining voice stays as it is (open microphone, nothing to hold).
 
 ## Collaboration
 
 - **Whiteboard**: signed strokes, live-only or kept in the chat log as one thread.
-- **Polls**: same rule as reactions (latest vote per member wins).
-- **Replies and pins.**
-- **Markdown and code blocks.**
-- **Search**: over the chat log in RAM.
 - **Provably fair dice and coin flips**: commit-reveal between members.
 
 ## Beyond the browser

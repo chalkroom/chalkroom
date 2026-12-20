@@ -66,8 +66,8 @@ test('a member who switches apps stays listed as away and comes back as themselv
   // What was said meanwhile reaches Cy, and Cy still owns their earlier message.
   await expect(cy.page.locator('.chat-container')).toContainText('while you were out', { timeout: 15000 });
   await cy.page.locator('.message-row', { hasText: 'before the call' }).locator('.edit-btn').click();
-  await cy.page.locator('footer.input-bar input').fill('before the call (edited)');
-  await cy.page.locator('footer.input-bar input').press('Enter');
+  await cy.page.locator('footer.input-bar textarea').fill('before the call (edited)');
+  await cy.page.locator('footer.input-bar textarea').press('Enter');
   await expect(ana.page.locator('.chat-container')).toContainText('before the call (edited)', { timeout: 10000 });
 
   for (const m of [ana, bo, cy]) await expectNoStorage(m.page);

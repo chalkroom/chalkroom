@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 17;
+pub const PROTOCOL_VERSION: u32 = 18;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -103,7 +103,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (17, "e349e864ae4fbfd5d352476042541f47ae59eeb4b85e5f95181ccda288123e9b");
+    const RECORDED: (u32, &str) = (18, "1e41e69825f38b2b221fa60cbb4fc744e617da936ed13a1e4867bd99e66a6450");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -187,14 +187,18 @@ mod tests {
             id: "id".into(),
             author: "a".into(),
             ts: 1,
-            body: RoomBody::Chat { text: "hi".into() },
+            body: RoomBody::Chat { text: "hi".into(), reply_to: None },
             sig: "sig".into(),
         };
         let window = SyncWindow { start: 0, count: 1, hash: 2 };
         vec![
             RoomBody::Hello { name: "Ana".into(), join_ts: 1, admin_proof: Some("p".into()) },
             RoomBody::LinkState { seq: 1, direct: vec!["b".into()] },
-            RoomBody::Chat { text: "hi".into() },
+            RoomBody::Chat { text: "hi".into(), reply_to: Some("m".into()) },
+            RoomBody::Pin { target: "m".into(), on: true },
+            RoomBody::Poll { question: "Where?".into(), options: vec!["Park".into(), "Beach".into()] },
+            RoomBody::Vote { target: "p".into(), option: Some(1) },
+            RoomBody::FolderRefreshAsk { to: "b".into(), folder_id: "f".into() },
             RoomBody::VoiceState {
                 seq: 1,
                 in_voice: true,
@@ -203,6 +207,7 @@ mod tests {
                 video: VideoKind::Camera,
                 video_ts: 3,
                 relay: true,
+                hand: true,
             },
             RoomBody::FileOffer {
                 file_id: "f".into(),
@@ -218,7 +223,7 @@ mod tests {
                     thumb: Some(Thumbnail { mime_type: "image/webp".into(), data: "AAAA".into() }),
                     waveform: Some(vec![5; WAVEFORM_BARS]),
                 }),
-                folder: Some(FolderInfo { files: 9 }),
+                folder: Some(FolderInfo { files: 9, live: true }),
                 hash: Some("ab".repeat(32)),
             },
             RoomBody::FolderList { to: "b".into(), folder_id: "f".into(), path: "a/b".into(), from: 200 },
@@ -301,6 +306,10 @@ mod tests {
             RoomBody::Reaction { .. } => "Reaction",
             RoomBody::Edit { .. } => "Edit",
             RoomBody::Delete { .. } => "Delete",
+            RoomBody::Pin { .. } => "Pin",
+            RoomBody::Poll { .. } => "Poll",
+            RoomBody::Vote { .. } => "Vote",
+            RoomBody::FolderRefreshAsk { .. } => "FolderRefreshAsk",
             RoomBody::Dm { .. } => "Dm",
             RoomBody::LinkSignal { .. } => "LinkSignal",
             RoomBody::RoutedSignal { .. } => "RoutedSignal",
@@ -429,10 +438,12 @@ mod tests {
         ));
         // Verify a member: the code two members compare. Disappearing messages: the limits.
         wire.push(format!(
-            "{:?} {} {}",
+            "{:?} {} {} {} {}",
             crate::verify::safety_code("adm", "a", "b"),
             crate::room::MIN_TTL_SECS,
-            crate::room::MAX_TTL_SECS
+            crate::room::MAX_TTL_SECS,
+            crate::room::MIN_EXP_SECS,
+            crate::room::MAX_EXP_SECS
         ));
         // Voice through a mutual member: the packet, its key and its limits.
         {
@@ -483,6 +494,14 @@ mod tests {
         for end in [ServiceEnd::Denied, ServiceEnd::Revoked, ServiceEnd::Full, ServiceEnd::Blocked, ServiceEnd::Stopped, ServiceEnd::Idle] {
             wire.push(serde_json::to_string(&end).unwrap());
         }
+        // Polls: the limits every member checks alike.
+        wire.push(format!(
+            "{} {} {} {}",
+            crate::poll::MIN_OPTIONS,
+            crate::poll::MAX_OPTIONS,
+            crate::poll::MAX_QUESTION_CHARS,
+            crate::poll::MAX_OPTION_CHARS
+        ));
         hex::encode(Sha256::digest(wire.join("\n").as_bytes()))
     }
 

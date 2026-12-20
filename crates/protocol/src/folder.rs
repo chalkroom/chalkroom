@@ -23,6 +23,11 @@ pub const MAX_PATH_BYTES: usize = 4096;
 pub struct FolderInfo {
     /// Files in the whole tree when it was shared.
     pub files: u32,
+    /// The sharer's browser reads the folder again at every listing, so files added or
+    /// changed later are seen. Otherwise the folder is as it was when shared (or when the
+    /// sharer last refreshed it).
+    #[serde(default)]
+    pub live: bool,
 }
 
 /// One line of a directory listing.

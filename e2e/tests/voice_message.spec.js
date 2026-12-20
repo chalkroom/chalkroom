@@ -42,9 +42,9 @@ test('record, listen back, send: the voice message plays for the other member', 
   // 🎤 stands in for Send while there is nothing to send.
   await expect(record(ana.page)).toBeVisible();
   await expect(ana.page.locator('footer.input-bar .send-btn')).toBeHidden();
-  await ana.page.locator('footer.input-bar input').fill('typing');
+  await ana.page.locator('footer.input-bar textarea').fill('typing');
   await expect(record(ana.page)).toBeHidden();
-  await ana.page.locator('footer.input-bar input').fill('');
+  await ana.page.locator('footer.input-bar textarea').fill('');
 
   await recordTake(ana.page, 1800);
   const review = ana.page.locator('.recorder-review');

@@ -25,7 +25,7 @@ test('typing indicator, reactions, edit and delete propagate to everyone', async
   const [ana, bo, cy] = await trio(browser);
 
   // Typing shows up for others and clears when the message arrives.
-  await bo.page.locator('footer.input-bar input').pressSequentially('Typing slowly', { delay: 30 });
+  await bo.page.locator('footer.input-bar textarea').pressSequentially('Typing slowly', { delay: 30 });
   await expect(ana.page.locator('.typing-indicator')).toHaveText('Bo is typing…', { timeout: 10000 });
   await bo.page.locator('footer.input-bar .send-btn').click();
   await expect(row(ana.page, 'Typing slowly')).toBeVisible();
@@ -49,8 +49,8 @@ test('typing indicator, reactions, edit and delete propagate to everyone', async
   await expect(row(bo.page, 'React to this').locator('.edit-btn')).toHaveCount(0);
   await row(ana.page, 'React to this').locator('.edit-btn').click();
   await expect(ana.page.locator('.editing-hint')).toBeVisible();
-  await ana.page.locator('footer.input-bar input').fill('React to this (fixed typo)');
-  await ana.page.locator('footer.input-bar input').press('Enter');
+  await ana.page.locator('footer.input-bar textarea').fill('React to this (fixed typo)');
+  await ana.page.locator('footer.input-bar textarea').press('Enter');
   for (const m of [ana, bo, cy]) {
     const edited = row(m.page, 'React to this (fixed typo)');
     await expect(edited).toBeVisible({ timeout: 10000 });

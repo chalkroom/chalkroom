@@ -28,8 +28,8 @@ async function wipe(member) {
 
 async function editMessage(page, text, newText) {
   await row(page, text).locator('.edit-btn').click();
-  await page.locator('footer.input-bar input').fill(newText);
-  await page.locator('footer.input-bar input').press('Enter');
+  await page.locator('footer.input-bar textarea').fill(newText);
+  await page.locator('footer.input-bar textarea').press('Enter');
 }
 
 async function room(browser, names) {
@@ -303,9 +303,10 @@ test("a message from another room can't be replayed into this one", async ({ bro
 test('alone in the room: messages, files and voice messages wait for whoever joins', async ({ browser }) => {
   const ana = await newMember(browser, 'Ana');
   const admin = await createRoom(ana.page, { name: 'Ana' });
-  const input = ana.page.locator('footer.input-bar input');
+  const input = ana.page.locator('footer.input-bar textarea');
   await expect(input).toHaveAttribute('placeholder', 'Nobody else is here yet: whoever joins will see your messages');
-  await expect(ana.page.locator('footer.input-bar .attach-btn')).toBeEnabled();
+  await expect(ana.page.locator('footer.input-bar .attach-btn:not(.poll-btn)')).toBeEnabled();
+  await expect(ana.page.locator('#poll-btn')).toBeEnabled();
 
   await sendMessage(ana.page, 'Hello, whoever comes');
   await expect(row(ana.page, 'Hello, whoever comes')).toBeVisible();

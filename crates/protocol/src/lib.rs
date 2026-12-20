@@ -14,6 +14,7 @@ pub mod mirror;
 pub mod nostr;
 pub mod pacing;
 pub mod password;
+pub mod poll;
 pub mod presence;
 pub mod relay_role;
 pub mod relay_voice;
@@ -28,7 +29,7 @@ pub mod verify;
 pub mod version;
 pub mod video;
 
-// `admission`, `chat_log`, `folder`, `ice_privacy`, `media`, `mirror`, `pacing`, `presence`, `relay_role`, `routing`, `succession`, `transfer`, `tunnel` and `video` are used by path (`protocol::video::Hint`): names like `Hint` and
+// `admission`, `chat_log`, `folder`, `ice_privacy`, `media`, `mirror`, `pacing`, `poll`, `presence`, `relay_role`, `routing`, `succession`, `transfer`, `tunnel` and `video` are used by path (`protocol::video::Hint`): names like `Hint` and
 // `Degradation` are too generic to export at the crate root.
 pub use agent::*;
 pub use control::*;

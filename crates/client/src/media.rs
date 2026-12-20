@@ -419,6 +419,35 @@ pub fn attach_video(element_id: String, stream: &MediaStream) {
     });
 }
 
+thread_local! {
+    /// How loud each member plays in this tab (percent, absent = 100). RAM only.
+    static MEMBER_VOLUME: std::cell::RefCell<std::collections::HashMap<String, u8>> = Default::default();
+}
+
+fn member_volume(pubkey: &str) -> f64 {
+    f64::from(MEMBER_VOLUME.with(|v| v.borrow().get(pubkey).copied().unwrap_or(100)).min(100)) / 100.0
+}
+
+/// Play this member louder or quieter here (0–100 %), now and whenever their audio starts
+/// again. Local only.
+pub fn set_member_volume(pubkey: &str, percent: u8) {
+    MEMBER_VOLUME.with(|v| match percent {
+        100.. => v.borrow_mut().remove(pubkey),
+        _ => v.borrow_mut().insert(pubkey.to_string(), percent),
+    });
+    let audio = window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(&remote_audio_id(pubkey)))
+        .and_then(|el| el.dyn_into::<HtmlAudioElement>().ok());
+    if let Some(audio) = audio {
+        audio.set_volume(member_volume(pubkey));
+    }
+}
+
+pub fn clear_member_volumes() {
+    MEMBER_VOLUME.with(|v| v.borrow_mut().clear());
+}
+
 fn remote_audio_id(pubkey: &str) -> String {
     format!("remote-audio-{pubkey}")
 }
@@ -447,6 +476,7 @@ pub fn play_remote_audio(pubkey: &str, stream: &MediaStream, muted: bool, sink: 
         audio.set_src_object(Some(stream));
     }
     audio.set_muted(muted);
+    audio.set_volume(member_volume(pubkey));
     audio.play().ok()
 }
 

@@ -102,6 +102,35 @@ impl RoomSession {
         }
     }
 
+    /// Pin message, file card or poll `target` for the room, or unpin it.
+    pub fn toggle_pin(&self, target: &str) {
+        let Some(on) = self.inner.log.borrow().view(target).map(|view| !view.pinned) else {
+            return;
+        };
+        self.publish(RoomBody::Pin { target: target.to_string(), on });
+    }
+
+    /// Post a poll. `Err`: what was typed doesn't make one (`protocol::poll`).
+    pub fn send_poll(&self, question: &str, options: &[String]) -> Result<(), String> {
+        let (question, options) = protocol::poll::from_input(question, options).ok_or("Not a valid poll")?;
+        self.publish(RoomBody::Poll { question, options }).map(|_| ()).ok_or_else(|| "Failed to sign poll".into())
+    }
+
+    /// Vote for `option` of poll `target`; voting for our current choice takes it back.
+    pub fn vote(&self, target: &str, option: u8) {
+        let mine = {
+            let log = self.inner.log.borrow();
+            let Some(view) = log.view(target) else {
+                return;
+            };
+            match view.votes.get(usize::from(option)) {
+                Some(voters) => voters.contains(&self.inner.me),
+                None => return,
+            }
+        };
+        self.publish(RoomBody::Vote { target: target.to_string(), option: (!mine).then_some(option) });
+    }
+
     /// Who wrote chat message `message_id` (only they may edit or delete it), per the log.
     fn author_of(&self, message_id: &str) -> Option<String> {
         self.inner.log.borrow().chat_author(message_id).map(str::to_string)

@@ -380,6 +380,25 @@ pub struct RoomParams {
     /// Disappearing messages (`ttl`, seconds in the link): every member drops messages and
     /// file cards this long (ms) after they were sent. `None`: they stay while the room does.
     pub ttl_ms: Option<u64>,
+    /// Room expiry (`exp`, Unix seconds in the link): from that moment (ms here) every tab
+    /// erases its copy and leaves, and nobody enters with the link. `None`: no end date.
+    pub expires_ms: Option<u64>,
+}
+
+/// The earliest and latest moment a room may be set to end, in Unix seconds (2020 to 2100):
+/// anything else in `exp` is not an end date.
+pub const MIN_EXP_SECS: u64 = 1_577_836_800;
+pub const MAX_EXP_SECS: u64 = 4_102_444_800;
+
+/// A room's end from its link (`exp=<Unix seconds>`), in ms; anything else is none.
+pub fn parse_exp(value: Option<&str>) -> Option<u64> {
+    let secs: u64 = value?.parse().ok()?;
+    (MIN_EXP_SECS..=MAX_EXP_SECS).contains(&secs).then_some(secs * 1000)
+}
+
+/// Whether a room that ends at `expires_ms` is over at `now` (ms, the tab's own clock).
+pub fn room_expired(expires_ms: Option<u64>, now: u64) -> bool {
+    expires_ms.is_some_and(|end| now >= end)
 }
 
 /// The shortest and longest lifetime a room's messages may have, in seconds.
@@ -424,6 +443,7 @@ impl RoomParams {
                 .filter(|salt| salt.len() == crate::password::PASSWORD_SALT_LENGTH),
             ask_to_join: params.get("ask") == Some("1") && params.get("adm").is_some(),
             ttl_ms: parse_ttl(params.get("ttl")),
+            expires_ms: parse_exp(params.get("exp")),
         }
     }
 }
@@ -758,6 +778,13 @@ mod tests {
         assert!(!RoomParams::from_fragment(&FragmentParams::parse("#room=r&adm=a&ask=0")).ask_to_join);
         // Disappearing messages: whole seconds within the limits, nothing else.
         assert_eq!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&ttl=3600")).ttl_ms, Some(3_600_000));
+        assert_eq!(RoomParams::from_fragment(&FragmentParams::parse("#room=r&exp=1900000000")).expires_ms, Some(1_900_000_000_000));
+        for bad in ["#room=r", "#room=r&exp=0", "#room=r&exp=soon", "#room=r&exp=-1", "#room=r&exp=1900000000000", "#room=r&exp=1.9e9"] {
+            assert_eq!(RoomParams::from_fragment(&FragmentParams::parse(bad)).expires_ms, None, "{bad}");
+        }
+        assert!(!room_expired(None, u64::MAX));
+        assert!(!room_expired(Some(1000), 999));
+        assert!(room_expired(Some(1000), 1000));
         for bad in ["#room=r", "#room=r&ttl=0", "#room=r&ttl=9", "#room=r&ttl=-5", "#room=r&ttl=1h", "#room=r&ttl=99999999999"] {
             assert_eq!(RoomParams::from_fragment(&FragmentParams::parse(bad)).ttl_ms, None, "{bad}");
         }

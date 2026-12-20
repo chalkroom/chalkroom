@@ -40,6 +40,8 @@ pub(super) struct VoiceInfo {
     pub video_ts: u64,
     /// It can exchange voice through a mutual member (`relay_voice`).
     pub relay: bool,
+    /// A raised hand.
+    pub hand: bool,
 }
 
 #[derive(Default)]
@@ -193,6 +195,7 @@ impl RoomSession {
                 v.mic_muted = muted;
                 v.video = VideoKind::None;
                 v.video_ts = 0;
+                v.hand = false;
             });
             // Settings or device changed while the mic was opening: open it again.
             let opened = if fell_back { None } else { device };
@@ -226,7 +229,15 @@ impl RoomSession {
             v.mic_muted = false;
             v.video = VideoKind::None;
             v.video_ts = 0;
+            v.hand = false;
         });
+    }
+
+    /// Raise or lower our hand in the lounge: shown on our chip to everyone.
+    pub fn toggle_hand(&self) {
+        if self.my_voice().in_voice {
+            self.publish_voice(|v| v.hand = !v.hand);
+        }
     }
 
     pub fn toggle_mic(&self) {
@@ -540,6 +551,7 @@ impl RoomSession {
             video: info.video,
             video_ts: info.video_ts,
             relay: super::relay_voice::supported(),
+            hand: info.hand,
         });
     }
 
@@ -860,6 +872,7 @@ impl RoomSession {
                 tag: pubkey_tag(pk),
                 is_self: *pk == me,
                 mic_muted: v.mic_muted,
+                hand: v.hand,
                 video: if video_evicted.contains(pk) { VideoKind::None } else { v.video },
                 has_media_link: *pk == me || links.get(pk).is_some_and(|l| l.is_open()),
                 relayed: relayed.contains(pk),
@@ -915,6 +928,7 @@ impl RoomSession {
             in_voice: mine.in_voice,
             joining: lounge.joining.get(),
             mic_muted: mine.mic_muted,
+            hand: mine.hand,
             speaker_muted: lounge.speaker_muted.get(),
             video: mine.video,
         });

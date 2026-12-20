@@ -51,18 +51,18 @@ test('join voice muted: nothing is heard until the member unmutes, and a new lin
 test('with "show others when I\'m typing" off, nobody sees this member typing', async ({ browser }) => {
   const [ana, bo] = await twoMembers(browser);
   await settings(bo.page, '#typing-toggle', false);
-  await bo.page.locator('footer.input-bar input').pressSequentially('Typing in private', { delay: 30 });
+  await bo.page.locator('footer.input-bar textarea').pressSequentially('Typing in private', { delay: 30 });
   await ana.page.waitForTimeout(2000);
   await expect(ana.page.locator('.typing-indicator')).toHaveText('');
   // Bo still sees others typing, and the message itself arrives.
-  await ana.page.locator('footer.input-bar input').pressSequentially('Ana types', { delay: 30 });
+  await ana.page.locator('footer.input-bar textarea').pressSequentially('Ana types', { delay: 30 });
   await expect(bo.page.locator('.typing-indicator')).toHaveText('Ana is typing…', { timeout: 10000 });
   await bo.page.locator('footer.input-bar .send-btn').click();
   await expect(ana.page.locator('.message-bubble', { hasText: 'Typing in private' })).toBeVisible();
   // Back on: shown again.
   await settings(bo.page, '#typing-toggle', true);
   await ana.page.locator('footer.input-bar .send-btn').click();
-  await bo.page.locator('footer.input-bar input').pressSequentially('Now visible', { delay: 30 });
+  await bo.page.locator('footer.input-bar textarea').pressSequentially('Now visible', { delay: 30 });
   await expect(ana.page.locator('.typing-indicator')).toHaveText('Bo is typing…', { timeout: 10000 });
   for (const m of [ana, bo]) await m.context.close();
 });

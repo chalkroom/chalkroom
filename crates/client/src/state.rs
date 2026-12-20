@@ -95,6 +95,20 @@ pub struct MeshUi {
 /// Message lifetimes offered when creating a room, in seconds (0 = messages stay).
 pub const TTL_CHOICES: [u64; 6] = [0, 300, 3_600, 28_800, 86_400, 604_800];
 
+/// How long a new room may last, offered when creating it, in seconds (0 = no end date).
+pub const EXP_CHOICES: [u64; 6] = [0, 3_600, 28_800, 86_400, 604_800, 2_592_000];
+
+/// What is left of a room's time, rounded down, short enough for a badge.
+pub fn time_left_label(ms: u64) -> String {
+    let secs = ms / 1000;
+    match secs {
+        s if s >= 2 * 86_400 => format!("{} d", s / 86_400),
+        s if s >= 2 * 3_600 => format!("{} h", s / 3_600),
+        s if s >= 2 * 60 => format!("{} min", s / 60),
+        s => format!("{s} s"),
+    }
+}
+
 /// A lifetime in words short enough for a badge: "5 min", "8 h", "7 d".
 pub fn ttl_label(secs: u64) -> String {
     match secs {
@@ -111,6 +125,41 @@ pub fn ttl_label(secs: u64) -> String {
 pub struct Verify {
     pub verified: leptos::prelude::RwSignal<std::collections::HashSet<String>>,
     pub target: leptos::prelude::RwSignal<Option<String>>,
+}
+
+/// How loud each member sounds in this tab (percent, by session pubkey; absent = 100), and
+/// whose slider is open. RAM only, never sent: nobody learns they were turned down.
+#[derive(Clone, Copy)]
+pub struct Volumes {
+    pub levels: leptos::prelude::RwSignal<std::collections::HashMap<String, u8>>,
+    pub open: leptos::prelude::RwSignal<Option<String>>,
+}
+
+/// Reading a shared folder again (snapshot folders only: `FolderInfo.live` is false).
+/// RAM only.
+#[derive(Clone, Copy)]
+pub struct FolderRefresh {
+    /// As the sharer: who asked for each of our folders to be read again (session pubkeys).
+    pub asks: leptos::prelude::RwSignal<std::collections::HashMap<String, Vec<String>>>,
+    /// As a member: the folders we asked about a moment ago.
+    pub asked: leptos::prelude::RwSignal<std::collections::HashSet<String>>,
+    /// The folder of ours being picked again right now.
+    pub picking: leptos::prelude::RwSignal<Option<String>>,
+}
+
+/// The messages on screen that contain `query` (letter case ignored) in their text or
+/// file name, oldest first. Notices are never matched.
+pub fn search_hits(messages: &[ChatMessageUi], query: &str) -> Vec<String> {
+    let query = query.trim().to_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    messages
+        .iter()
+        .filter(|m| m.notice.is_none())
+        .filter(|m| m.text.to_lowercase().contains(&query) || m.file.as_ref().is_some_and(|f| f.name.to_lowercase().contains(&query)))
+        .map(|m| m.id.clone())
+        .collect()
 }
 
 /// Browser-native microphone processing requested via getUserMedia constraints.
@@ -189,6 +238,8 @@ pub struct LoungeMemberUi {
     pub tag: String,
     pub is_self: bool,
     pub mic_muted: bool,
+    /// Their hand is raised.
+    pub hand: bool,
     pub video: VideoKind,
     /// Camera, screen and files need a direct link.
     pub has_media_link: bool,
@@ -203,6 +254,7 @@ pub struct MyVoiceUi {
     /// Mic capture is in flight after Join Voice.
     pub joining: bool,
     pub mic_muted: bool,
+    pub hand: bool,
     pub speaker_muted: bool,
     pub video: VideoKind,
 }
@@ -356,6 +408,8 @@ pub struct RoomCaps {
     pub ask: bool,
     /// Disappearing messages: how long each message lives, in seconds (`ttl`).
     pub ttl_secs: Option<u64>,
+    /// Room expiry: when the room ends, in Unix seconds (`exp`).
+    pub expires_secs: Option<u64>,
     pub relays: Option<String>,
 }
 
@@ -577,9 +631,39 @@ pub struct ChatMessageUi {
     pub reactions: Vec<(String, Vec<String>)>,
     pub edited: bool,
     pub mentions_me: bool,
+    /// The message, file card or poll this one answers.
+    pub reply_to: Option<String>,
+    /// Pinned for the room (read live by the row and the pins bar).
+    pub pinned: bool,
+    pub poll: Option<PollUi>,
     /// Bumped on every in-place change, so the row re-renders.
     pub rev: u32,
 }
+
+/// A poll as its card shows it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PollUi {
+    pub question: String,
+    pub options: Vec<String>,
+    /// Who voted for each option (session pubkeys), in the options' order.
+    pub votes: Vec<Vec<String>>,
+}
+
+/// A short, one-line piece of a message for a reply quote or the pins bar: its text, or
+/// its file's name.
+pub fn snippet(message: &ChatMessageUi) -> String {
+    let source = match &message.file {
+        Some(file) if message.text.trim().is_empty() => file.name.as_str(),
+        _ => message.text.as_str(),
+    };
+    let line = source.split_whitespace().collect::<Vec<_>>().join(" ");
+    match line.char_indices().nth(SNIPPET_CHARS) {
+        Some((cut, _)) => format!("{}…", &line[..cut]),
+        None => line,
+    }
+}
+
+pub const SNIPPET_CHARS: usize = 120;
 
 /// Insert `incoming` (history, any order) into the timeline: each one after every message
 /// with an earlier or equal timestamp, in one pass.
@@ -697,6 +781,10 @@ pub fn create_room(caps: RoomCaps) -> Result<(), String> {
     match caps.ttl_secs {
         Some(secs) => params.set("ttl", &secs.to_string()),
         None => params.remove("ttl"),
+    }
+    match caps.expires_secs {
+        Some(secs) => params.set("exp", &secs.to_string()),
+        None => params.remove("exp"),
     }
     // History is always on now; links from older builds may still carry `hist`.
     params.remove("hist");
@@ -823,6 +911,40 @@ pub fn fragment_relay_choice() -> Option<(RelayMode, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_time_left_is_rounded_down_to_a_short_label() {
+        assert_eq!(time_left_label(0), "0 s");
+        assert_eq!(time_left_label(119_999), "119 s");
+        assert_eq!(time_left_label(120_000), "2 min");
+        assert_eq!(time_left_label(2 * 3_600_000 - 1), "119 min");
+        assert_eq!(time_left_label(5 * 3_600_000), "5 h");
+        assert_eq!(time_left_label(30 * 86_400_000), "30 d");
+    }
+
+    #[test]
+    fn test_search_matches_text_and_file_names_whatever_the_case() {
+        let text = |id: &str, text: &str| ChatMessageUi { id: id.into(), text: text.into(), ..Default::default() };
+        let file = ChatMessageUi {
+            id: "f".into(),
+            file: Some(FileOfferInfo {
+                file_id: "f".into(),
+                name: "Budget 2026.xlsx".into(),
+                size: 1,
+                mime_type: String::new(),
+                media: None,
+                folder: None,
+                status: FileTransferStatus::Offered,
+            }),
+            ..Default::default()
+        };
+        let notice = ChatMessageUi { id: "n".into(), text: "budget".into(), notice: Some(Notice::HistoryShown), ..Default::default() };
+        let messages = vec![text("a", "The BUDGET is due"), text("b", "hello"), file, notice, text("c", "Straße über Äpfel")];
+        assert_eq!(search_hits(&messages, " budget "), vec!["a", "f"]);
+        assert_eq!(search_hits(&messages, "ÄPFEL"), vec!["c"]);
+        assert!(search_hits(&messages, "   ").is_empty());
+        assert!(search_hits(&messages, "nothing like it").is_empty());
+    }
 
     fn device(kind: &str, id: &str, label: &str) -> DeviceEntry {
         DeviceEntry { kind: kind.into(), device_id: id.into(), label: label.into(), group_id: String::new() }

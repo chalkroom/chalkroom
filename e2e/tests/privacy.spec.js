@@ -219,7 +219,7 @@ test('nothing typed is kept by the browser, and spell checking can be turned off
   const invite = inviteFrom(await createRoom(ana.page, { name: 'Ana' }));
   await joinRoom(bo.page, invite, 'Bo');
   await expectDirectMesh(ana.page, ['Ana', 'Bo'], 'Ana');
-  const messageBox = ana.page.locator('footer.input-bar input[type="text"]');
+  const messageBox = ana.page.locator('footer.input-bar textarea');
   await expect(messageBox).toHaveAttribute('autocomplete', 'off');
   await expect(messageBox).toHaveAttribute('spellcheck', 'true');
 

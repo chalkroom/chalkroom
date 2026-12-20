@@ -5,11 +5,15 @@
 //! envelopes arrive in, so two members holding the same envelopes hold the same log:
 //! - A message (`Chat`) or file card (`FileOffer`, keyed by its `file_id`) is a thread root,
 //!   written once.
+//! - A poll (`Poll`) is a thread root too.
 //! - Its dependents: the root author's latest `Edit` (chat) or withdrawal (`FileCancel` with
-//!   no recipient, file card), and every member's latest toggle per reaction emoji. The latest
-//!   `(ts, id)` wins. A dependent that arrives before its root waits for it.
-//! - A `Delete` by the root's author drops the root and its dependents and stays as a
-//!   tombstone, so no other member can bring the message back. One by anyone else is ignored.
+//!   no recipient, file card), every member's latest toggle per reaction emoji, the latest
+//!   `Pin` toggle by anyone (one per thread), and on a poll every member's latest `Vote`
+//!   (for one of its options, or none). The latest `(ts, id)` wins. A dependent that arrives
+//!   before its root waits for it.
+//! - A `Delete` by the root's author (of a message or a poll) drops the root and its
+//!   dependents and stays as a tombstone, so no other member can bring it back. One by
+//!   anyone else is ignored.
 //! - Each author's latest `Hello`, to name them after they left (outside the budget).
 //! - At most `CHAT_LOG_BUDGET` bytes: the oldest threads by `(ts, id)` go first, and nothing
 //!   older than the last one dropped (the horizon) is taken back.
@@ -83,6 +87,10 @@ enum Thread {
         withdraw: Option<Held>,
         /// By (member, emoji).
         reactions: BTreeMap<(String, String), Held>,
+        /// The latest pin toggle, whoever made it.
+        pin: Option<Held>,
+        /// On a poll: each member's latest vote.
+        votes: BTreeMap<String, Held>,
     },
     Tombstone {
         target: String,
@@ -94,11 +102,13 @@ impl Thread {
     /// The root (or tombstone) first, then its dependents.
     fn entries(&self) -> Vec<&Held> {
         match self {
-            Thread::Root { root, edit, withdraw, reactions, .. } => {
+            Thread::Root { root, edit, withdraw, reactions, pin, votes, .. } => {
                 let mut all = vec![root];
                 all.extend(edit.iter());
                 all.extend(withdraw.iter());
                 all.extend(reactions.values());
+                all.extend(pin.iter());
+                all.extend(votes.values());
                 all
             }
             Thread::Tombstone { delete, .. } => vec![delete],
@@ -117,6 +127,8 @@ enum Kind<'a> {
     Edit(&'a str),
     Withdraw(&'a str),
     Reaction(&'a str, &'a str),
+    Pin(&'a str),
+    Vote(&'a str),
     Delete(&'a str),
     Hello,
     NotLogged,
@@ -124,7 +136,9 @@ enum Kind<'a> {
 
 fn kind(envelope: &RoomEnvelope) -> Kind<'_> {
     match &envelope.body {
-        RoomBody::Chat { .. } => Kind::Root(&envelope.id),
+        RoomBody::Chat { .. } | RoomBody::Poll { .. } => Kind::Root(&envelope.id),
+        RoomBody::Pin { target, .. } => Kind::Pin(target),
+        RoomBody::Vote { target, .. } => Kind::Vote(target),
         RoomBody::FileOffer { file_id, .. } => Kind::Root(file_id),
         RoomBody::Edit { target, .. } => Kind::Edit(target),
         RoomBody::FileCancel { to: None, file_id } => Kind::Withdraw(file_id),
@@ -144,6 +158,10 @@ pub enum Effect {
     Edited(String),
     Reacted(String),
     Withdrawn(String),
+    /// Pinned or unpinned.
+    Pinned(String),
+    /// A poll's votes changed.
+    Voted(String),
     /// The message is gone.
     Deleted(String),
     /// A (newer) name for this author.
@@ -170,6 +188,8 @@ pub enum Ignored {
     Future,
     TooLarge,
     BadReaction,
+    /// A vote on something that isn't a poll, or for an option it doesn't have.
+    BadVote,
     /// Fails `RoomBody::is_well_formed` (e.g. a file card's preview breaks the limits).
     Malformed,
     /// Not part of the log (typing, DMs, voice state, direct-only messages…).
@@ -199,6 +219,9 @@ pub struct ThreadView<'a> {
     pub withdrawn: bool,
     /// `(emoji, members)` in `REACTIONS` order, members sorted, empty ones skipped.
     pub reactions: Vec<(String, Vec<String>)>,
+    pub pinned: bool,
+    /// On a poll: who voted for each option (members sorted), in the options' order.
+    pub votes: Vec<Vec<String>>,
 }
 
 /// One frame of an answer to a summary or an ask (a `SyncDiff`).
@@ -287,7 +310,7 @@ impl ChatLog {
             return Merge::Ignored(Ignored::Dropped);
         }
         let target_too_long = match kind {
-            Kind::Root(t) | Kind::Edit(t) | Kind::Withdraw(t) | Kind::Reaction(t, _) | Kind::Delete(t) => {
+            Kind::Root(t) | Kind::Edit(t) | Kind::Withdraw(t) | Kind::Reaction(t, _) | Kind::Pin(t) | Kind::Vote(t) | Kind::Delete(t) => {
                 t.len() > MAX_ID_CHARS
             }
             Kind::Hello | Kind::NotLogged => false,
@@ -302,7 +325,7 @@ impl ChatLog {
                 Kind::Root(target) => self.merge_root(target.to_string(), held),
                 Kind::Delete(target) => self.merge_delete(target.to_string(), held),
                 Kind::Reaction(_, emoji) if !REACTIONS.contains(&emoji) => Merge::Ignored(Ignored::BadReaction),
-                Kind::Edit(target) | Kind::Withdraw(target) | Kind::Reaction(target, _) => {
+                Kind::Edit(target) | Kind::Withdraw(target) | Kind::Reaction(target, _) | Kind::Pin(target) | Kind::Vote(target) => {
                     self.merge_dependent(target.to_string(), held)
                 }
                 Kind::NotLogged => Merge::Ignored(Ignored::NotLogged),
@@ -369,6 +392,8 @@ impl ChatLog {
                 edit: None,
                 withdraw: None,
                 reactions: BTreeMap::new(),
+                pin: None,
+                votes: BTreeMap::new(),
             },
         );
         for waiting in self.take_pending(&target) {
@@ -388,7 +413,7 @@ impl ChatLog {
             self.push_pending(target, held);
             return Merge::Pending;
         };
-        let Some(Thread::Root { root, edit, withdraw, reactions, .. }) = self.threads.get(&key) else {
+        let Some(Thread::Root { root, edit, withdraw, reactions, pin, votes, .. }) = self.threads.get(&key) else {
             return Merge::Ignored(Ignored::NotAuthor);
         };
         let author = held.env.author.clone();
@@ -403,19 +428,32 @@ impl ChatLog {
             RoomBody::Reaction { emoji, .. } => {
                 (reactions.get(&(author.clone(), emoji.clone())), Effect::Reacted(target.clone()))
             }
+            RoomBody::Pin { .. } => (pin.as_ref(), Effect::Pinned(target.clone())),
+            RoomBody::Vote { option, .. } => {
+                let options = match &root.env.body {
+                    RoomBody::Poll { options, .. } => options.len(),
+                    _ => 0,
+                };
+                if options == 0 || option.is_some_and(|o| usize::from(o) >= options) {
+                    return Merge::Ignored(Ignored::BadVote);
+                }
+                (votes.get(&author), Effect::Voted(target.clone()))
+            }
             _ => return Merge::Ignored(Ignored::NotAuthor),
         };
         if current.is_some_and(|c| c.key() >= held.key()) {
             return Merge::Ignored(Ignored::Superseded);
         }
         self.index(&key, &held);
-        let Some(Thread::Root { edit, withdraw, reactions, .. }) = self.threads.get_mut(&key) else {
+        let Some(Thread::Root { edit, withdraw, reactions, pin, votes, .. }) = self.threads.get_mut(&key) else {
             return Merge::Ignored(Ignored::NotAuthor);
         };
         let replaced = match &held.env.body {
             RoomBody::Edit { .. } => edit.replace(held),
             RoomBody::FileCancel { .. } => withdraw.replace(held),
             RoomBody::Reaction { emoji, .. } => reactions.insert((author, emoji.clone()), held),
+            RoomBody::Pin { .. } => pin.replace(held),
+            RoomBody::Vote { .. } => votes.insert(author, held),
             _ => None,
         };
         if let Some(old) = replaced {
@@ -431,7 +469,7 @@ impl ChatLog {
             let allowed = matches!(
                 self.threads.get(&root_key),
                 Some(Thread::Root { root, .. })
-                    if root.env.author == held.env.author && matches!(root.env.body, RoomBody::Chat { .. })
+                    if root.env.author == held.env.author && matches!(root.env.body, RoomBody::Chat { .. } | RoomBody::Poll { .. })
             );
             if !allowed {
                 return Merge::Ignored(Ignored::NotAuthor);
@@ -622,7 +660,7 @@ impl ChatLog {
     /// The author of chat message `target` (only they may edit or delete it).
     pub fn chat_author(&self, target: &str) -> Option<&str> {
         match self.root(target)? {
-            Thread::Root { root, .. } if matches!(root.env.body, RoomBody::Chat { .. }) => Some(&root.env.author),
+            Thread::Root { root, .. } if matches!(root.env.body, RoomBody::Chat { .. } | RoomBody::Poll { .. }) => Some(&root.env.author),
             _ => None,
         }
     }
@@ -658,14 +696,40 @@ impl ChatLog {
     /// The message or file card `target` as the UI shows it.
     pub fn view(&self, target: &str) -> Option<ThreadView<'_>> {
         match self.root(target)? {
-            Thread::Root { root, edit, withdraw, .. } => Some(ThreadView {
+            Thread::Root { root, edit, withdraw, pin, votes, .. } => Some(ThreadView {
                 root: &root.env,
                 edit: edit.as_ref().map(|held| &held.env),
                 withdrawn: withdraw.is_some(),
                 reactions: self.tally(target),
+                pinned: pin.as_ref().is_some_and(|held| matches!(held.env.body, RoomBody::Pin { on: true, .. })),
+                votes: match &root.env.body {
+                    RoomBody::Poll { options, .. } => (0..options.len())
+                        .map(|option| {
+                            votes
+                                .iter()
+                                .filter(|(_, held)| matches!(held.env.body, RoomBody::Vote { option: Some(o), .. } if usize::from(o) == option))
+                                .map(|(member, _)| member.clone())
+                                .collect()
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                },
             }),
             Thread::Tombstone { .. } => None,
         }
+    }
+
+    /// The pinned messages, file cards and polls (their targets), oldest first.
+    pub fn pinned(&self) -> Vec<String> {
+        self.threads
+            .values()
+            .filter_map(|thread| match thread {
+                Thread::Root { target, pin: Some(held), .. } if matches!(held.env.body, RoomBody::Pin { on: true, .. }) => {
+                    Some(target.clone())
+                }
+                _ => None,
+            })
+            .collect()
     }
 
     /// Every file card held, with whether its author withdrew it.
@@ -983,7 +1047,7 @@ mod tests {
     }
 
     fn chat(id: &str, author: &str, ts: u64, text: &str) -> RoomEnvelope {
-        env(id, author, ts, RoomBody::Chat { text: text.into() })
+        env(id, author, ts, RoomBody::Chat { text: text.into(), reply_to: None })
     }
 
     fn edit(id: &str, author: &str, ts: u64, target: &str, text: &str) -> RoomEnvelope {
@@ -1450,5 +1514,102 @@ mod tests {
         q.remove("b");
         assert_eq!(q.active(), None);
         assert_eq!(q.next(1000), None);
+    }
+
+    fn pin(id: &str, author: &str, ts: u64, target: &str, on: bool) -> RoomEnvelope {
+        env(id, author, ts, RoomBody::Pin { target: target.into(), on })
+    }
+
+    fn poll(id: &str, author: &str, ts: u64, options: &[&str]) -> RoomEnvelope {
+        env(id, author, ts, RoomBody::Poll { question: "Where?".into(), options: options.iter().map(|o| o.to_string()).collect() })
+    }
+
+    fn vote(id: &str, author: &str, ts: u64, target: &str, option: Option<u8>) -> RoomEnvelope {
+        env(id, author, ts, RoomBody::Vote { target: target.into(), option })
+    }
+
+    #[test]
+    fn the_latest_pin_toggle_wins_whoever_made_it() {
+        let envelopes = vec![
+            chat("m1", "ana", NOW - 900, "rules"),
+            offer("o1", "bo", NOW - 800, "f1"),
+            pin("p1", "bo", NOW - 700, "m1", true),
+            pin("p2", "cy", NOW - 600, "m1", false),
+            pin("p3", "ana", NOW - 500, "m1", true),
+            pin("p4", "cy", NOW - 400, "f1", true),
+        ];
+        let mut rng = StdRng::seed_from_u64(7);
+        for _ in 0..20 {
+            let mut shuffled = envelopes.clone();
+            shuffled.shuffle(&mut rng);
+            let mut log = ChatLog::new();
+            merge_all(&mut log, &shuffled);
+            assert_eq!(log.pinned(), vec!["m1".to_string(), "f1".to_string()]);
+            assert!(log.view("m1").unwrap().pinned);
+            // Only the latest toggle of each thread is kept.
+            assert!(log.contains("p3") && !log.contains("p1") && !log.contains("p2"));
+        }
+        let mut log = ChatLog::new();
+        merge_all(&mut log, &envelopes);
+        assert_eq!(log.merge(&pin("p5", "bo", NOW - 300, "m1", false), NOW), Merge::Added(vec![Effect::Pinned("m1".into())]));
+        assert_eq!(log.pinned(), vec!["f1".to_string()]);
+        assert_eq!(log.merge(&pin("p0", "bo", NOW - 650, "m1", true), NOW), Merge::Ignored(Ignored::Superseded));
+        // A pin goes with its message.
+        log.merge(&delete("d1", "ana", NOW - 200, "m1"), NOW);
+        assert!(!log.contains("p5"));
+        assert_eq!(log.merge(&pin("p6", "bo", NOW - 100, "nothing", true), NOW), Merge::Pending);
+        assert_eq!(log.pinned(), vec!["f1".to_string()]);
+    }
+
+    #[test]
+    fn each_members_latest_vote_counts_in_any_order() {
+        let envelopes = vec![
+            poll("q", "ana", NOW - 900, &["Park", "Beach", "Home"]),
+            vote("v1", "bo", NOW - 800, "q", Some(0)),
+            vote("v2", "cy", NOW - 700, "q", Some(1)),
+            vote("v3", "bo", NOW - 600, "q", Some(1)),
+            vote("v4", "ana", NOW - 500, "q", Some(2)),
+            vote("v5", "ana", NOW - 400, "q", None),
+        ];
+        let mut rng = StdRng::seed_from_u64(11);
+        for _ in 0..20 {
+            let mut shuffled = envelopes.clone();
+            shuffled.shuffle(&mut rng);
+            let mut log = ChatLog::new();
+            merge_all(&mut log, &shuffled);
+            let view = log.view("q").unwrap();
+            assert_eq!(view.votes, vec![vec![], vec!["bo".to_string(), "cy".to_string()], vec![]]);
+            assert!(!log.contains("v1") && log.contains("v3") && log.contains("v5"));
+        }
+    }
+
+    #[test]
+    fn votes_count_only_on_polls_and_for_their_options() {
+        let mut log = ChatLog::new();
+        merge_all(&mut log, &[poll("q", "ana", NOW - 900, &["Park", "Beach"]), chat("m", "ana", NOW - 890, "hi")]);
+        assert_eq!(log.merge(&vote("v1", "bo", NOW - 800, "q", Some(2)), NOW), Merge::Ignored(Ignored::BadVote));
+        assert_eq!(log.merge(&vote("v2", "bo", NOW - 790, "m", Some(0)), NOW), Merge::Ignored(Ignored::BadVote));
+        assert_eq!(log.merge(&vote("v3", "bo", NOW - 780, "q", Some(1)), NOW), Merge::Added(vec![Effect::Voted("q".into())]));
+        assert_eq!(log.merge(&vote("v3", "bo", NOW - 780, "q", Some(1)), NOW), Merge::Ignored(Ignored::Held));
+        // Refused for good: not asked for again.
+        assert!(!log.wants("v1"));
+        assert_eq!(log.view("m").unwrap().votes, Vec::<Vec<String>>::new());
+        // A poll can't be edited, and only its author removes it (votes go with it).
+        assert_eq!(log.merge(&edit("e1", "ana", NOW - 700, "q", "Other?"), NOW), Merge::Ignored(Ignored::NotAuthor));
+        assert_eq!(log.merge(&delete("d0", "bo", NOW - 600, "q"), NOW), Merge::Ignored(Ignored::NotAuthor));
+        assert_eq!(log.merge(&delete("d1", "ana", NOW - 500, "q"), NOW), Merge::Added(vec![Effect::Deleted("q".into())]));
+        assert!(log.view("q").is_none() && !log.contains("v3"));
+    }
+
+    #[test]
+    fn malformed_polls_and_replies_are_refused() {
+        let mut log = ChatLog::new();
+        assert_eq!(log.merge(&poll("q1", "ana", NOW - 900, &["only"]), NOW), Merge::Ignored(Ignored::Malformed));
+        assert_eq!(log.merge(&poll("q2", "ana", NOW - 900, &["same", "same"]), NOW), Merge::Ignored(Ignored::Malformed));
+        let long_target = env("m1", "ana", NOW - 800, RoomBody::Chat { text: "hi".into(), reply_to: Some("x".repeat(MAX_ID_CHARS + 1)) });
+        assert_eq!(log.merge(&long_target, NOW), Merge::Ignored(Ignored::Malformed));
+        // A reply is a message of its own: its target need not be held.
+        let reply = env("m2", "ana", NOW - 700, RoomBody::Chat { text: "yes".into(), reply_to: Some("gone".into()) });
+        assert_eq!(log.merge(&reply, NOW), Merge::Added(vec![Effect::Message("m2".into())]));
     }
 }

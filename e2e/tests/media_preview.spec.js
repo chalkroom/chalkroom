@@ -58,7 +58,7 @@ async function shareMedia(page, files, caption) {
   await page.setInputFiles('#file-input-hidden', files);
   await expect(page.locator('.attachment-chip')).toHaveCount(files.length);
   await expect(page.locator('.attachment-chip[data-ready="false"]')).toHaveCount(0, { timeout: 15000 });
-  if (caption) await page.locator('footer.input-bar input').fill(caption);
+  if (caption) await page.locator('footer.input-bar textarea').fill(caption);
   await page.locator('footer.input-bar .send-btn').click();
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
 }

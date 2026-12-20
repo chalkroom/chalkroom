@@ -108,10 +108,16 @@ Closing the tab, **💥 Wipe Session** or a reload still leaves at once (and era
 - **Reactions**: hover a message and tap 😀 to add 👍 ❤️ 😂 😮 😢 🎉; tap a reaction chip to add or remove yours.
 - **Edit / delete your own messages**: ✏️ puts the text back in the box (Enter saves, Esc cancels) and others see *(edited)*. 🗑️ removes it for everyone. Both are signed by you; deletion is best effort, since anyone may have already read or copied the message. Members who join later see the latest edit, and deleted messages are gone for them too.
 - **Private messages**: ✉️ next to a member opens a private chat. Messages are sealed with a key only the two of you can derive (ECDH between your session keys). With a direct link they travel only over that link; otherwise other members relay them without being able to read them or see whom they are for. The conversation ends when either of you leaves, because session keys are per tab.
+- **Formatting**: `**bold**`, `*italic*`, `~~struck~~`, `` `code` ``, `> quote`, lists (`- item`, `1. item`), `# heading`, and code blocks between lines of three backticks (📋 copies one). Web addresses become links that open in a new tab. **Shift+Enter** starts a new line in the message box; Enter sends. Nothing typed into a message is ever treated as HTML.
+- **Search**: 🔍 in the top bar searches the messages your tab holds (text and file names). Enter or ▲ goes to the earlier match, ▼ to the later one, Esc closes. It happens in your tab only; private messages are not searched.
+- **Replies**: ↩️ on a message answers that message: yours shows a short quote of it above, and a click on the quote jumps to the original. ✕ or Esc drops the reply before sending.
+- **Pins**: 📌 on a message pins it for the room; a bar under the top bar shows how many are pinned and the latest one (click the count to list them all, a pinned message to jump to it, ✕ to unpin). Any member can pin and unpin.
+- **Polls**: 📊 next to the message box asks a question with 2 to 10 options. Everyone picks one option; picking another moves your vote, picking yours again takes it back. Counts update live. Only the poll's author can delete it.
 - **@mentions**: write `@Name` and that member sees the message highlighted, hears a short chime and, if the tab is in the background, gets a `(n)` badge in the tab title (and on the app icon when chalkroom is installed).
 
 - **Verify a member**: 🔐 next to a member shows seven pictures made from both of your session keys and the room. Ask them to open the same dialog for you and read theirs aloud, in voice or over another channel you trust (not in the chat itself). Same pictures in the same order: the name on your screen really is the person you are talking to, and not someone else who got the link and took that name. **They match** marks the member with ✓ on your screen only; nothing is sent. The mark lasts until either of you reloads (a reload is a new identity) and survives a kick or **🔄 New Link**.
 - **Disappearing messages**: when creating a room, pick how long messages live (5 minutes to 7 days; off by default). The room shows ⏳ with the time. Every member's tab then drops each message, file card and private message that long after it was sent, stops serving the file, and stops handing the message to newcomers, so someone who joins later never receives it. It can't be changed for a room afterwards. It is enforced by unmodified clients on their own clocks: anyone present can copy what they see, and a modified app could keep its copy.
+- **Room expiry**: when creating a room, pick when it ends (1 hour to 30 days; no end date by default). The room shows ⌛ with the time left. At that moment every member's tab erases its copy, leaves and shows *This room has ended*, and the link opens nothing from then on. It is fixed for the room, kept by a rotated link, and each tab goes by its own clock.
 
 ### Voice Lounge
 
@@ -119,6 +125,8 @@ Each room has one drop-in voice lounge. Nobody is rung:
 - Tap **🔊 Join Voice** to enter. Members outside voice see a short *"Ana joined voice"* prompt with a **Join** button.
 - Inside, the controls are 🎙️ mic mute, 🔊 speaker mute (local only), 📹 camera (🔄 flips front/rear, or moves to the next camera once you picked one), 🖥️ screen share, ⚙️ settings and **📴 Leave**.
 - **Devices**: ⚙️ settings → *Devices* picks the microphone, speaker and camera (default: the system's), in or out of voice; a change applies at once. Choices stay in memory only. Device names show once the browser may use the microphone or camera; Safari can't choose speakers, and Firefox offers its own *Choose speaker…* dialog.
+- **Raise your hand**: ✋ in the lounge controls puts a hand on your chip for everyone, until you lower it or leave voice.
+- **Volume per member**: 🎚️ on someone's chip in the lounge opens a slider that makes them quieter for you alone; they aren't told. It lasts until you or they reload. (iPhones and iPads ignore it: their browsers don't let a page set the volume.)
 - Camera and screen share are one video source at a time; switching between them reuses the same connection.
 - Members with video appear in a grid (⛶ for fullscreen). Whoever is talking gets a green ring, measured locally from the audio level.
 - Audio and video only flow between members who are in the lounge, directly peer-to-peer (DTLS-SRTP). A member you only reach `via` someone else is shown with 🔀: you still hear each other, because your voice goes through a member connected to both of you, sealed so that only the listener can open it. Their camera and screen stay off for you until a direct link forms (see NAT below). On a browser that can't do this (no WebCodecs audio: Safari before 26, Firefox before 130) the member shows ⚠ and you can't hear each other.
@@ -160,7 +168,7 @@ Tap **📁** (next to 📎) and pick a folder, or drop one on the room. It waits
 - **Read-only.** Nobody can add, change or delete anything in your folder.
 - **Hidden files stay hidden.** Files and directories whose name starts with a dot (`.git`, `.env`, `.ssh`) are never listed and can't be asked for.
 - **⬇ Zip** next to Browse (and inside the folder window) downloads the whole folder as one `.zip`: chalkroom reads every directory, then pulls the files one after another into the archive, with directories kept as they are. In Chrome, Edge and other Chromium browsers you pick where to save it and it is written straight to disk, whatever its size; elsewhere it is built in memory (up to 2 GB) and handed to your downloads. The card shows how far it is, with **Cancel**. A file that can't be downloaded is left out and counted (*2 could not be downloaded*); if the sharer stops sharing or leaves midway, you keep a valid zip of what had arrived. Files are stored uncompressed.
-- In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it.
+- In Chrome, Edge and other Chromium browsers the folder is **live**: files you add or change afterwards show up when a member reloads the listing (↻). Elsewhere it is the folder as it was when you picked it. There your card has **Refresh**: pick the folder again and the same card serves what it holds now (members reload the listing with ↻). A member can press **Ask for a refresh** on such a card; you see *"Bo asked you to refresh this folder"*, and nothing is read again unless you do it.
 - **Stop sharing** on your card ends it for everyone, downloads in progress included. It also ends when you leave or reload.
 - Most phones can't pick a folder to share (📁 is hidden there), but they can browse and download from one.
 
@@ -249,6 +257,7 @@ Everything after `#` stays in the browser and is never sent to any server.
 | `pw` | `pw=q8Zt…` | Password room: random salt; the room key also needs the password, which is never in the link |
 | `ask` | `ask=1` | Waiting room: the link only lets people ask; an admin lets each one in |
 | `ttl` | `ttl=3600` | Disappearing messages: every tab drops each message and file this many seconds after it was sent (10 seconds to 366 days) |
+| `exp` | `exp=1900000000` | Room expiry: the moment (Unix time in seconds) from which every tab erases the room and leaves, and the link no longer opens it |
 
 ### When Members Can't Connect Directly (NAT)
 

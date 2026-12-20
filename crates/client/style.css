@@ -343,7 +343,7 @@ header {
   flex-shrink: 0;
 }
 
-.input-bar input {
+.input-bar textarea {
   flex: 1;
   min-width: 0;
   background-color: var(--bg-input);
@@ -355,7 +355,7 @@ header {
   outline: none;
 }
 
-.input-bar input:focus {
+.input-bar textarea:focus {
   border-color: var(--accent-cyan);
 }
 
@@ -1890,7 +1890,7 @@ select.lobby-input {
     padding: 5px 8px;
   }
   /* 16px stops iOS Safari from zooming the page when a text box gets focus. */
-  .input-bar input,
+  .input-bar textarea,
   .lobby-input,
   .dm-input-row input {
     font-size: 16px;
@@ -3188,3 +3188,459 @@ circle.mesh-away { opacity: 0.6; }
 /* Shared folders: download as zip. */
 .folder-zip-status { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .folder-zip-row { padding: 6px 12px; border-bottom: 1px solid var(--border); display: flex; justify-content: flex-end; }
+
+/* The message box: one line that grows with its text (Shift+Enter adds a line). */
+.input-bar textarea {
+  font-family: inherit;
+  line-height: 1.35;
+  resize: none;
+  max-height: 9.5em;
+  overflow-y: auto;
+}
+
+/* Markdown in messages. */
+.md-p,
+.md-quote,
+.md-list,
+.md-block {
+  margin: 0;
+}
+
+.md-p + .md-p,
+.md-p + .md-quote,
+.md-p + .md-list,
+.md-p + .md-block,
+.md-quote + *,
+.md-list + *,
+.md-block + * {
+  margin-top: 6px;
+}
+
+.md-heading {
+  font-weight: 700;
+  font-size: 1.08em;
+}
+
+.md-quote {
+  border-inline-start: 3px solid var(--border);
+  padding-inline-start: 10px;
+  opacity: 0.85;
+}
+
+.md-list {
+  padding-inline-start: 1.4em;
+}
+
+.md-code,
+.md-pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  font-size: 0.88em;
+  background-color: rgba(0, 0, 0, 0.28);
+  border-radius: 4px;
+}
+
+.md-code {
+  padding: 1px 5px;
+}
+
+.md-block {
+  position: relative;
+  text-align: left;
+}
+
+.md-pre {
+  margin: 0;
+  padding: 8px 34px 8px 10px;
+  overflow-x: auto;
+  white-space: pre;
+  max-width: min(72vw, 640px);
+}
+
+.md-copy {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 0.8rem;
+  opacity: 0.6;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.md-copy:hover {
+  opacity: 1;
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.md-link {
+  color: inherit;
+  text-decoration: underline;
+  word-break: break-all;
+}
+
+/* Search over the messages on screen. */
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 24px;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--bg-input);
+  flex-shrink: 0;
+}
+
+.search-input {
+  flex: 1;
+  min-width: 0;
+  background-color: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 10px;
+  color: var(--text-primary);
+  font-size: 0.9rem;
+  outline: none;
+}
+
+.search-input:focus {
+  border-color: var(--accent-cyan);
+}
+
+.search-count {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  min-width: 3.5em;
+  text-align: center;
+}
+
+.message-row.search-current .message-bubble,
+.message-row.search-current .file-card,
+.message-row.search-current .media-card {
+  outline: 2px solid var(--accent-yellow, #f2d98b);
+  outline-offset: 2px;
+}
+
+/* How loud a member sounds here. */
+.voice-volume-btn {
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.78rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  opacity: 0.75;
+}
+
+.voice-volume-btn:hover {
+  opacity: 1;
+}
+
+.voice-volume-level {
+  color: var(--text-muted);
+  font-size: 0.72rem;
+}
+
+.voice-volume {
+  width: 84px;
+  accent-color: var(--accent);
+}
+
+@media (max-width: 768px) {
+  .search-bar {
+    padding: 6px 12px;
+  }
+  .search-input {
+    font-size: 16px;
+  }
+}
+
+.md-pre code {
+  font-family: inherit;
+}
+
+/* A raised hand in the lounge. */
+.voice-chip[data-hand="true"] {
+  border-color: #f2d98b;
+  background-color: rgba(242, 217, 139, 0.14);
+}
+
+.voice-chip-hand {
+  animation: handWave 1.2s ease-in-out 2;
+  transform-origin: 70% 80%;
+  display: inline-block;
+}
+
+@keyframes handWave {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-18deg); }
+  60% { transform: rotate(14deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .voice-chip-hand {
+    animation: none;
+  }
+}
+
+/* Replies. */
+.reply-quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  max-width: 100%;
+  margin-bottom: 3px;
+  padding: 3px 10px;
+  background-color: rgba(255, 255, 255, 0.05);
+  border: none;
+  border-inline-start: 3px solid var(--accent-cyan);
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  text-align: start;
+  cursor: pointer;
+}
+
+.reply-quote-author {
+  font-weight: 600;
+  color: var(--accent-cyan);
+}
+
+.reply-quote-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: min(60vw, 420px);
+}
+
+.reply-quote-gone {
+  font-style: italic;
+}
+
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 24px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.reply-bar .reply-quote-text {
+  flex: 1;
+  min-width: 0;
+  max-width: none;
+}
+
+.reply-bar-label {
+  white-space: nowrap;
+}
+
+.reply-cancel,
+.pin-remove {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 4px;
+  border-radius: 4px;
+}
+
+.reply-cancel:hover,
+.pin-remove:hover {
+  color: #ef6f66;
+}
+
+.message-row.jump-flash .message-bubble,
+.message-row.jump-flash .file-card,
+.message-row.jump-flash .media-card {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* Pins. */
+.pins-bar {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 5px 24px;
+  border-bottom: 1px solid var(--border);
+  background-color: var(--bg-input);
+  font-size: 0.8rem;
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.pins-toggle {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 9999px;
+  color: var(--text-primary);
+  cursor: pointer;
+  padding: 1px 8px;
+  white-space: nowrap;
+}
+
+.pins-bar.open .pins-toggle {
+  border-color: var(--accent-cyan);
+}
+
+.pins-list {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 30vh;
+  overflow-y: auto;
+}
+
+.pin-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pin-jump {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: start;
+  padding: 2px 0;
+}
+
+.pin-author {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pin-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+.pinned-mark {
+  cursor: default;
+}
+
+/* Polls. */
+.poll-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: min(70vw, 280px);
+}
+
+.poll-question {
+  font-weight: 600;
+}
+
+.poll-option {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  background-color: rgba(0, 0, 0, 0.22);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: inherit;
+  cursor: pointer;
+  overflow: hidden;
+  text-align: start;
+  font-size: 0.9rem;
+}
+
+.poll-option.mine {
+  border-color: var(--accent);
+}
+
+.poll-bar {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  background-color: rgba(143, 214, 171, 0.25);
+  transition: width 0.2s ease;
+}
+
+.poll-option-text,
+.poll-count {
+  position: relative;
+}
+
+.poll-count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
+.poll-total {
+  font-size: 0.72rem;
+  opacity: 0.75;
+}
+
+.poll-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.poll-modal-actions {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* A sharer was asked to read a folder again. */
+.folder-refresh-asked {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: #f2d98b;
+}
+
+@media (max-width: 768px) {
+  .pins-bar,
+  .reply-bar {
+    padding-inline: 12px;
+  }
+}
+
+.input-bar textarea::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.poll-modal {
+  align-items: stretch;
+  text-align: start;
+  width: min(92vw, 420px);
+}
+
+.poll-modal .modal-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.poll-modal .lobby-input {
+  width: 100%;
+  box-sizing: border-box;
+}

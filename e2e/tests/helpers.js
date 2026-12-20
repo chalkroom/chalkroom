@@ -34,13 +34,14 @@ export async function newMember(browser, label) {
 }
 
 /** Create a room from the lobby. Returns the creator's URL, which is the admin link. */
-export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask, ttl } = {}) {
+export async function createRoom(page, { name, max, voiceCap, videoCap, hideIp, password, ask, ttl, exp } = {}) {
   await page.goto('/');
   await page.locator('#create-room-btn').waitFor();
   if (name !== undefined) await page.locator('#name-input').fill(name);
   if (hideIp) await page.locator('#hide-ip-checkbox').check();
   if (ask) await page.locator('#lobby-on').check();
   if (ttl !== undefined) await page.locator('#ttl-select').selectOption(String(ttl));
+  if (exp !== undefined) await page.locator('#exp-select').selectOption(String(exp));
   if (password !== undefined) {
     // Password rooms are opt-in: the box appears once this is ticked.
     await page.locator('#password-checkbox').check();
@@ -88,7 +89,7 @@ export function joinPrompt(page, name) {
 }
 
 export async function sendMessage(page, text) {
-  await page.locator('footer.input-bar input').fill(text);
+  await page.locator('footer.input-bar textarea').fill(text);
   await page.locator('footer.input-bar .send-btn').click();
 }
 
@@ -109,7 +110,7 @@ export async function expectDirectMesh(page, names, self) {
 export async function shareFile(page, name, content, caption) {
   await page.setInputFiles('#file-input-hidden', { name, mimeType: 'application/pdf', buffer: Buffer.from(content) });
   await expect(page.locator('.attachment-chip')).toContainText(name);
-  if (caption) await page.locator('footer.input-bar input').fill(caption);
+  if (caption) await page.locator('footer.input-bar textarea').fill(caption);
   await page.locator('footer.input-bar .send-btn').click();
   await expect(page.locator('.attachment-chip')).toHaveCount(0);
 }

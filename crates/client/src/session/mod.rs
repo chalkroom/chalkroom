@@ -141,6 +141,8 @@ pub struct SessionSignals {
     pub file_holders: RwSignal<HashMap<String, Vec<String>>>,
     /// Messages and file cards whose lifetime ran out just now (disappearing messages).
     pub expired: WriteSignal<Vec<String>>,
+    /// As a folder's sharer: who asked for it to be read again, by folder id.
+    pub folder_asks: RwSignal<HashMap<String, Vec<String>>>,
     /// As an admin of a waiting room: people asking to be let in, oldest first.
     pub join_requests: WriteSignal<Vec<crate::state::JoinRequestUi>>,
 }
@@ -441,8 +443,9 @@ impl RoomSession {
 
     /// Post a chat message. Alone in the room, it waits in the chat log: whoever joins gets
     /// it with the history.
-    pub fn send_chat(&self, text: &str) -> Result<(), String> {
-        self.publish(RoomBody::Chat { text: text.to_string() })
+    /// `reply_to`: the message, file card or poll it answers.
+    pub fn send_chat(&self, text: &str, reply_to: Option<&str>) -> Result<(), String> {
+        self.publish(RoomBody::Chat { text: text.to_string(), reply_to: reply_to.map(str::to_string) })
             .map(|_| ())
             .ok_or_else(|| "Failed to sign message".into())
     }
@@ -912,14 +915,16 @@ impl RoomSession {
                     self.recompute();
                 }
             }
-            RoomBody::Chat { .. } | RoomBody::FileOffer { .. } => self.on_logged(envelope),
+            RoomBody::Chat { .. } | RoomBody::FileOffer { .. } | RoomBody::Poll { .. } => self.on_logged(envelope),
+            RoomBody::Pin { .. } | RoomBody::Vote { .. } => self.on_logged(envelope),
+            RoomBody::FolderRefreshAsk { folder_id, .. } => self.on_folder_refresh_ask(author, folder_id),
             RoomBody::Mirrors { seq, files } => self.on_mirrors(envelope, *seq, files),
             RoomBody::Typing
             | RoomBody::Reaction { .. }
             | RoomBody::Edit { .. }
             | RoomBody::Delete { .. }
             | RoomBody::Dm { .. } => self.on_chat_extra(envelope),
-            RoomBody::VoiceState { seq, in_voice, voice_ts, mic_muted, video, video_ts, relay } => {
+            RoomBody::VoiceState { seq, in_voice, voice_ts, mic_muted, video, video_ts, relay, hand } => {
                 let info = VoiceInfo {
                     seq: *seq,
                     in_voice: *in_voice,
@@ -928,6 +933,7 @@ impl RoomSession {
                     video: *video,
                     video_ts: *video_ts,
                     relay: *relay,
+                    hand: *hand,
                 };
                 self.on_voice_state(envelope, info);
             }

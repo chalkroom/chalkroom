@@ -29,6 +29,8 @@ pub(super) struct Folders {
     /// newest is kept): one directory read at a time per member.
     lists: RefCell<HashMap<String, Option<ListRequest>>>,
     /// The folder being downloaded as a zip (`folder_zip.rs`), one at a time; and whether
+    /// As a sharer: when each member last asked for a folder to be read again.
+    refresh_asked: RefCell<HashMap<(String, String), f64>>,
     /// one is about to start (its save picker is open).
     pub(super) zip: RefCell<Option<super::folder_zip::ZipJob>>,
     pub(super) zip_starting: std::cell::Cell<bool>,
@@ -48,7 +50,7 @@ impl RoomSession {
             mime_type: String::new(),
             caption,
             media: None,
-            folder: Some(FolderInfo { files: picked.files }),
+            folder: Some(FolderInfo { files: picked.files, live: matches!(picked.source, crate::folder::Source::Live(_)) }),
             hash: None,
         };
         if !body.is_well_formed() {
@@ -73,6 +75,70 @@ impl RoomSession {
         self.stop_serving(&ids);
         self.publish(RoomBody::FileCancel { to: None, file_id: folder_id.to_string() });
         true
+    }
+
+    /// The sharer picked the folder again: the card now serves what was picked. Files
+    /// listed before stop being served (their ids end with the old reading), so members
+    /// list the folder again. `false`: `folder_id` is not a folder we share.
+    pub fn refresh_folder(&self, folder_id: &str, picked: Picked) -> bool {
+        let old = {
+            let mut shared = self.inner.folders.shared.borrow_mut();
+            let Some(slot) = shared.get_mut(folder_id) else {
+                return false;
+            };
+            std::mem::replace(slot, Rc::new(Shared::new(picked.source)))
+        };
+        self.inner.folders.file_folder.borrow_mut().retain(|_, f| f != folder_id);
+        self.stop_serving(&old.file_ids());
+        self.inner.signals.folder_asks.update(|asks| {
+            asks.remove(folder_id);
+        });
+        true
+    }
+
+    /// Ask the sharer of a snapshot folder to read it again. `false`: not such a card, or
+    /// no direct link to its sharer.
+    pub fn ask_folder_refresh(&self, folder_id: &str) -> bool {
+        let snapshot = matches!(
+            self.inner.log.borrow().view(folder_id).map(|view| &view.root.body),
+            Some(RoomBody::FileOffer { folder: Some(info), .. }) if !info.live
+        );
+        let Some((author, _)) = self.offer_author_and_name(folder_id).filter(|_| snapshot) else {
+            return false;
+        };
+        author != self.inner.me && self.send_direct(&author, RoomBody::FolderRefreshAsk { to: author.clone(), folder_id: folder_id.to_string() })
+    }
+
+    /// A member asks us to read a folder of ours again: shown on its card, at most once a
+    /// minute per member and folder. Nothing is read without the sharer's click.
+    pub(super) fn on_folder_refresh_ask(&self, requester: &str, folder_id: &str) {
+        const ASK_AGAIN_MS: f64 = 60_000.0;
+        let ours = self
+            .inner
+            .folders
+            .shared
+            .borrow()
+            .get(folder_id)
+            .is_some_and(|folder| matches!(folder.source, crate::folder::Source::Snapshot(_)));
+        if !ours || !self.inner.present.borrow().contains(requester) {
+            return;
+        }
+        let now = js_sys::Date::now();
+        {
+            let mut asked = self.inner.folders.refresh_asked.borrow_mut();
+            asked.retain(|_, at| now - *at < ASK_AGAIN_MS);
+            let key = (requester.to_string(), folder_id.to_string());
+            if asked.contains_key(&key) {
+                return;
+            }
+            asked.insert(key, now);
+        }
+        self.inner.signals.folder_asks.update(|asks| {
+            let who = asks.entry(folder_id.to_string()).or_default();
+            if !who.iter().any(|pk| pk == requester) {
+                who.push(requester.to_string());
+            }
+        });
     }
 
     /// The folder's card ran out of time (disappearing messages): its files stop being

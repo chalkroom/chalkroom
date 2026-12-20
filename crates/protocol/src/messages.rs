@@ -222,7 +222,12 @@ pub enum RoomBody {
     },
     /// The author's current direct WebRTC links; `seq` increases with each update.
     LinkState { seq: u64, direct: Vec<String> },
-    Chat { text: String },
+    /// `reply_to`: the message, file card or poll this answers (shown quoted above it).
+    Chat {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
+    },
     /// The author's voice-lounge state. `voice_ts` / `video_ts` are when they joined
     /// voice / turned video on, ordering the voice and video caps like `join_ts` does
     /// for the member cap. `seq` increases with each update.
@@ -237,6 +242,9 @@ pub enum RoomBody {
         /// (`protocol::relay_voice`), for pairs without a direct link.
         #[serde(default)]
         relay: bool,
+        /// A raised hand: the author wants to speak. Lowered by them, and gone with the seat.
+        #[serde(default)]
+        hand: bool,
     },
     /// A file the author shares with the room. Each member who wants it pulls it from
     /// the author over their direct link; files are never relayed. `media`: what an image,
@@ -265,6 +273,10 @@ pub enum RoomBody {
     /// with the id to pull it with; `next`: there is more, ask again from there. `entries: None`:
     /// no such directory (or the folder is no longer shared).
     FolderPage { to: String, folder_id: String, path: String, from: u32, entries: Option<Vec<FolderEntry>>, next: Option<u32> },
+    /// Ask the sharer (`to`) of folder card `folder_id` to read their folder again: it was
+    /// shared as it was at that moment (`FolderInfo.live` is false) and may have changed
+    /// since. The sharer is shown the request; nothing happens without their click.
+    FolderRefreshAsk { to: String, folder_id: String },
     /// Ask the author (`to`) to send their file over our direct link, from chunk
     /// `from_chunk` on (0 for a new download; the first missing chunk to resume one that
     /// stopped when a link dropped).
@@ -300,8 +312,16 @@ pub enum RoomBody {
     Reaction { target: String, emoji: String, on: bool },
     /// Replace the text of the author's own message `target`.
     Edit { target: String, text: String },
-    /// Remove the author's own message `target` (best effort on honest clients).
+    /// Remove the author's own message or poll `target` (best effort on honest clients).
     Delete { target: String },
+    /// Pin (`on`) or unpin message, file card or poll `target` for the room. Any member
+    /// may; the latest toggle wins.
+    Pin { target: String, on: bool },
+    /// A question with a few options (`protocol::poll`), shown as a card members vote on.
+    Poll { question: String, options: Vec<String> },
+    /// The author's vote on poll `target`: one of its options, or none (taken back). Each
+    /// member's latest vote counts.
+    Vote { target: String, option: Option<u8> },
     /// A private message sealed with the author's and the recipient's session keys (ECDH).
     /// It does not name the recipient: members relaying it can't tell who it is for. Each
     /// member tries to open it; the one who can keeps it and relays it no further.
@@ -386,6 +406,7 @@ impl RoomBody {
             | RoomBody::FileQueued { to, .. }
             | RoomBody::FolderList { to, .. }
             | RoomBody::FolderPage { to, .. }
+            | RoomBody::FolderRefreshAsk { to, .. }
             | RoomBody::FileLinkSignal { to, .. }
             | RoomBody::SyncSummary { to, .. }
             | RoomBody::SyncAsk { to, .. }
@@ -419,6 +440,8 @@ impl RoomBody {
             RoomBody::FolderPage { path, entries, .. } => {
                 folder::path_segments(path).is_some() && entries.as_ref().is_none_or(|e| folder::valid_page(e))
             }
+            RoomBody::Chat { reply_to: Some(target), .. } => target.len() <= crate::chat_log::MAX_ID_CHARS,
+            RoomBody::Poll { question, options } => crate::poll::valid_poll(question, options),
             _ => true,
         }
     }
@@ -559,7 +582,7 @@ mod tests {
     #[test]
     fn test_envelope_sign_verify_and_tamper() {
         let key = NostrBurnerKey::generate().unwrap();
-        let env = RoomEnvelope::sign(&key, "adm", 42, RoomBody::Chat { text: "hi".into() }).unwrap();
+        let env = RoomEnvelope::sign(&key, "adm", 42, RoomBody::Chat { text: "hi".into(), reply_to: None }).unwrap();
         assert!(env.verify("adm"));
 
         let json = serde_json::to_string(&env).unwrap();
@@ -567,7 +590,7 @@ mod tests {
         assert!(parsed.verify("adm"));
 
         let mut forged = env.clone();
-        forged.body = RoomBody::Chat { text: "bye".into() };
+        forged.body = RoomBody::Chat { text: "bye".into(), reply_to: None };
         assert!(!forged.verify("adm"));
 
         let mut reattributed = env.clone();
@@ -583,7 +606,7 @@ mod tests {
     fn test_envelope_bound_to_admin_key() {
         // A member of two rooms can't replay one room's messages into the other.
         let key = NostrBurnerKey::generate().unwrap();
-        let env = RoomEnvelope::sign(&key, "room-a-admin", 1, RoomBody::Chat { text: "hi".into() }).unwrap();
+        let env = RoomEnvelope::sign(&key, "room-a-admin", 1, RoomBody::Chat { text: "hi".into(), reply_to: None }).unwrap();
         assert!(env.verify("room-a-admin"));
         assert!(!env.verify("room-b-admin"));
         assert!(!env.verify(""));
@@ -597,7 +620,7 @@ mod tests {
         assert_eq!(withdraw.recipient(), None);
         let stop = RoomBody::FileCancel { to: Some("b".into()), file_id: "f".into() };
         assert_eq!(stop.recipient(), Some("b"));
-        assert_eq!(RoomBody::Chat { text: "x".into() }.recipient(), None);
+        assert_eq!(RoomBody::Chat { text: "x".into(), reply_to: None }.recipient(), None);
         let sync_bodies = [
             RoomBody::SyncSummary { to: "c".into(), horizon: None, windows: vec![] },
             RoomBody::SyncAsk { to: "c".into(), horizon: Some(1), level: 1, starts: vec![0] },
@@ -814,7 +837,7 @@ mod tests {
         assert!(!card(Some("0f"), None).is_well_formed());
         assert!(!card(Some(&hash.to_uppercase()), None).is_well_formed());
         // A folder is browsed, never pulled as one file: it has no hash.
-        assert!(!card(Some(&hash), Some(FolderInfo { files: 1 })).is_well_formed());
+        assert!(!card(Some(&hash), Some(FolderInfo { files: 1, live: false })).is_well_formed());
         assert!(RoomBody::Mirrors { seq: 1, files: vec!["f".into()] }.is_well_formed());
         assert!(!RoomBody::Mirrors { seq: 1, files: vec!["f".into(), "f".into()] }.is_well_formed());
         assert_eq!(RoomBody::Mirrors { seq: 1, files: Vec::new() }.recipient(), None);
@@ -829,7 +852,7 @@ mod tests {
             mime_type: String::new(),
             caption: None,
             media,
-            folder: Some(FolderInfo { files: 3 }),
+            folder: Some(FolderInfo { files: 3, live: false }),
             hash: None,
         };
         assert!(card("Photos", None).is_well_formed());

@@ -56,7 +56,7 @@ test('files dropped on the room are staged together and sent as one card each, c
   await chips(ana.page).nth(3).locator('.btn-remove-attachment').click();
   await expect(chips(ana.page)).toHaveCount(3);
 
-  await ana.page.locator('footer.input-bar input').fill('Three notes');
+  await ana.page.locator('footer.input-bar textarea').fill('Three notes');
   await ana.page.locator('footer.input-bar .send-btn').click();
   await expect(chips(ana.page)).toHaveCount(0);
 
@@ -92,7 +92,7 @@ test('at most 10 files wait to be sent; text drags and stray drops change nothin
 
 test('a pasted screenshot is staged under a dated name and shows in the chat', async ({ browser }) => {
   const [ana, bo] = await twoMembers(browser);
-  const input = ana.page.locator('footer.input-bar input');
+  const input = ana.page.locator('footer.input-bar textarea');
   await input.focus();
   await ana.page.evaluate(async () => {
     const canvas = document.createElement('canvas');
@@ -102,7 +102,7 @@ test('a pasted screenshot is staged under a dated name and shows in the chat', a
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
     const transfer = new DataTransfer();
     transfer.items.add(new File([blob], 'image.png', { type: 'image/png' }));
-    document.querySelector('footer.input-bar input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    document.querySelector('footer.input-bar textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   });
   await expect(chips(ana.page)).toHaveCount(1);
   await expect(chips(ana.page).locator('.attachment-name')).toHaveText(/^paste-\d{8}-\d{6}\.png$/);

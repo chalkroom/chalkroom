@@ -294,7 +294,7 @@ impl RoomSession {
             let log = s.inner.log.borrow();
             let found = log.roots().into_iter().find_map(|target| {
                 let view = log.view(&target)?;
-                matches!(&view.root.body, RoomBody::Chat { text: t } if *t == text).then(|| view.root.clone())
+                matches!(&view.root.body, RoomBody::Chat { text: t, .. } if *t == text).then(|| view.root.clone())
             });
             JsValue::from_str(&found.and_then(|e| serde_json::to_string(&e).ok()).unwrap_or_default())
         }) as Box<dyn Fn(String) -> JsValue>);
