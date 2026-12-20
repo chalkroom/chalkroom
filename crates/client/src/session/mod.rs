@@ -14,6 +14,7 @@ mod folders;
 mod history;
 mod lounge;
 mod quality;
+mod relay_voice;
 mod relays;
 mod routing;
 mod succession;
@@ -238,6 +239,7 @@ struct Inner {
     other_versions: RefCell<HashSet<String>>,
     control: Control,
     tunnel: Tunnel,
+    relay_voice: relay_voice::RelayVoice,
     /// Members who dropped out of reach without leaving: away, then gone after the grace.
     absences: RefCell<Absences>,
     /// When the ticker last ran (or the tab last came back): a gap means we were paused.
@@ -386,6 +388,7 @@ impl RoomSession {
                 other_versions: RefCell::new(HashSet::new()),
                 control: Control::default(),
                 tunnel: Tunnel::default(),
+                relay_voice: relay_voice::RelayVoice::default(),
                 absences: RefCell::new(Absences::default()),
                 last_alive: Cell::new(started_at),
                 fast_beacon_until: Cell::new(started_at + FAST_BEACON_FOR_MS),
@@ -686,6 +689,7 @@ impl RoomSession {
             LinkEvent::Negotiated => self.apply_video_params(remote),
             LinkEvent::Chunk(packet) => self.on_file_chunk(remote, None, &packet),
             LinkEvent::Input { lane, packet } => self.on_input_packet(remote, lane, &packet),
+            LinkEvent::Voice(packet) => self.on_voice_packet(remote, packet),
             LinkEvent::Tunnel(packet) => self.on_tunnel_packet(remote, &packet),
         }
     }
@@ -902,7 +906,7 @@ impl RoomSession {
             | RoomBody::Edit { .. }
             | RoomBody::Delete { .. }
             | RoomBody::Dm { .. } => self.on_chat_extra(envelope),
-            RoomBody::VoiceState { seq, in_voice, voice_ts, mic_muted, video, video_ts } => {
+            RoomBody::VoiceState { seq, in_voice, voice_ts, mic_muted, video, video_ts, relay } => {
                 let info = VoiceInfo {
                     seq: *seq,
                     in_voice: *in_voice,
@@ -910,6 +914,7 @@ impl RoomSession {
                     mic_muted: *mic_muted,
                     video: *video,
                     video_ts: *video_ts,
+                    relay: *relay,
                 };
                 self.on_voice_state(envelope, info);
             }
@@ -1382,6 +1387,8 @@ impl RoomSession {
             s.door_tick();
             s.expire_tick();
             s.zip_tick();
+            s.downloads_tick();
+            s.relay_voice_tick();
         }) as Box<dyn FnMut()>);
         if let Some(w) = window() {
             if let Ok(h) = w.set_interval_with_callback_and_timeout_and_arguments_0(cb.as_ref().unchecked_ref(), TICK_MS) {
@@ -1620,6 +1627,12 @@ impl RoomSession {
         let requests = Closure::wrap(Box::new(move || s.inner.files.requests_sent.get()) as Box<dyn Fn() -> u32>);
         let _ = js_sys::Reflect::set(&hooks, &"fileRequestsSent".into(), requests.as_ref());
         requests.forget();
+
+        // Voice through a mutual member: packets sent, passed on, received and played.
+        let s = self.clone();
+        let relay_voice = Closure::wrap(Box::new(move || s.relay_voice_stats()) as Box<dyn Fn() -> JsValue>);
+        let _ = js_sys::Reflect::set(&hooks, &"relayVoiceStats".into(), relay_voice.as_ref());
+        relay_voice.forget();
 
         // The cards this tab serves a verified copy of.
         let s = self.clone();

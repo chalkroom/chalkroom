@@ -20,7 +20,7 @@ use crate::state::{current_time_string, ChatMessageUi, DownloadSummary, FileOffe
 use leptos::prelude::*;
 use protocol::media::{mime_from_name, preview_type, MediaInfo};
 use protocol::mirror::{ContentHasher, MirrorBoard, MAX_MIRRORED};
-use protocol::transfer::{in_send_window, AckPacer, Growth, LinkGrowth, RateMeter, Reorder};
+use protocol::transfer::{in_send_window, AckPacer, Growth, LinkGrowth, RateMeter, Reorder, Schedule, MAX_SOURCES, RANGE_STALL_MS};
 use protocol::{
     decrypt_chunk, encrypt_chunk, QueueDecision, RoomBody, RoomEnvelope, Upload, UploadQueue,
     CHUNK_SIZE, MAX_CONCURRENT_UPLOADS,
@@ -113,7 +113,15 @@ struct Download {
     /// Who posted the card, and whom we asked for the bytes: the author, or a member holding
     /// a copy. Chunks are taken from `source` only.
     author: String,
-    source: String,
+    /// Who sends which chunks (`protocol::transfer::Schedule`): one member the whole file,
+    /// or several a range each. A chunk is taken from a member only inside the span it
+    /// was asked for.
+    schedule: Schedule,
+    /// Everyone who sent a chunk of it.
+    contributors: HashSet<String>,
+    /// Since when a member able to send has had nothing to do because of the one sending
+    /// the first missing chunk (the reorder window is full, or only its span is left).
+    starved: Option<f64>,
     /// The hash of what was written so far, when the card says what it must come to.
     hasher: Option<ContentHasher>,
     /// The saved file's handle (save picker), to serve our copy from it afterwards.
@@ -138,7 +146,8 @@ struct Download {
     reorder: Reorder<Vec<u8>>,
     /// Chunk count, from the first chunk; every other must agree.
     total: Option<u32>,
-    acks: AckPacer,
+    /// Per member sending: when its progress was last confirmed.
+    acks: HashMap<String, AckPacer>,
     /// Recent rate, for the progress label, and the speed it shows.
     meter: RateMeter,
     speed_kb: u64,
@@ -148,7 +157,7 @@ struct Download {
     first_chunk_at: Option<f64>,
     /// When each of the author's connections (`None`: the main link; else a file link)
     /// last delivered a chunk, and how many ever did.
-    routes_seen: HashMap<Option<(bool, u32)>, f64>,
+    routes_seen: HashMap<(String, Option<(bool, u32)>), f64>,
     most_routes: usize,
     /// Since when the link to the author is down (the download waits for it), and how long
     /// earlier pauses lasted (left out of the time and speed shown).
@@ -229,7 +238,7 @@ pub(super) struct Files {
     /// at its next chunk.
     active_transfers: RefCell<HashMap<Upload, ActiveUpload>>,
     /// Where each requested upload starts, until it does (`FileRequest::from_chunk`).
-    starts_at: RefCell<HashMap<Upload, u32>>,
+    starts_at: RefCell<HashMap<Upload, (u32, Option<u32>)>>,
     next_upload_id: Cell<u64>,
     /// Verified copies of other members' files that we serve, oldest first, and the sequence
     /// number of our last announcement.
@@ -373,7 +382,7 @@ impl RoomSession {
         true
     }
 
-    fn on_file_request(&self, requester: &str, file_id: &str, from_chunk: u32) {
+    fn on_file_request(&self, requester: &str, file_id: &str, from_chunk: u32, until_chunk: Option<u32>) {
         let files = &self.inner.files;
         if self.served_file(file_id).is_none() {
             // A card from history whose file this tab no longer has: say so, so the
@@ -382,7 +391,7 @@ impl RoomSession {
             return;
         }
         let upload = (file_id.to_string(), requester.to_string());
-        files.starts_at.borrow_mut().insert(upload.clone(), from_chunk);
+        files.starts_at.borrow_mut().insert(upload.clone(), (from_chunk, until_chunk));
         // Asked again while still sending (it lost our link and came back before we noticed):
         // the newest request says where it is, so the run starts over from there.
         if files.queue.borrow().is_active(file_id, requester) {
@@ -433,7 +442,10 @@ impl RoomSession {
             return;
         };
         let total_chunks = chunk_count(file.size());
-        let first = files.starts_at.borrow_mut().remove(&(file_id.clone(), peer.clone())).unwrap_or(0).min(total_chunks);
+        let (first, until) = files.starts_at.borrow_mut().remove(&(file_id.clone(), peer.clone())).unwrap_or((0, None));
+        // One range of the file when the requester is fed by several members.
+        let end = until.unwrap_or(total_chunks).min(total_chunks);
+        let first = first.min(end);
         let id = files.next_upload_id.get();
         files.next_upload_id.set(id + 1);
         files.active_transfers.borrow_mut().insert(
@@ -453,7 +465,7 @@ impl RoomSession {
         self.refresh_sharing_card(&file_id);
         let s = self.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let completed = s.upload(&file, &file_id, &peer, id, first).await;
+            let completed = s.upload(&file, &file_id, &peer, id, first, end).await;
             s.file_links_idle_later(&peer);
             let upload = (file_id.clone(), peer.clone());
             let mut active = s.inner.files.active_transfers.borrow_mut();
@@ -464,7 +476,8 @@ impl RoomSession {
             }
             active.remove(&upload);
             drop(active);
-            if completed {
+            // Counted once per download: with the range that ends the file.
+            if completed && end == total_chunks {
                 *s.inner.files.delivered.borrow_mut().entry(file_id.clone()).or_default() += 1;
             }
             s.finish_upload(&file_id, &peer);
@@ -483,8 +496,8 @@ impl RoomSession {
     }
 
     /// Stream `file` to `peer` in sealed chunks from chunk `first` on, over every connection
-    /// in use; returns whether the peer confirmed them all.
-    async fn upload(&self, file: &web_sys::File, file_id: &str, peer: &str, id: u64, first: u32) -> bool {
+    /// in use, up to chunk `end`; returns whether the peer confirmed them all.
+    async fn upload(&self, file: &web_sys::File, file_id: &str, peer: &str, id: u64, first: u32, end: u32) -> bool {
         let Ok(file_uuid) = uuid::Uuid::parse_str(file_id) else {
             return false;
         };
@@ -510,8 +523,8 @@ impl RoomSession {
             if !self.upload_running(&upload, id) {
                 return false;
             }
-            let acked = self.inner.files.active_transfers.borrow().get(&upload).map_or(first, |a| a.acked.min(total_chunks));
-            if acked == total_chunks {
+            let acked = self.inner.files.active_transfers.borrow().get(&upload).map_or(first, |a| a.acked.min(end));
+            if acked == end {
                 return true;
             }
             // A lost file link took the chunks queued on it along: send again from the
@@ -529,8 +542,9 @@ impl RoomSession {
             let routes = self.chunk_routes(peer, cap);
             let taken = sent.saturating_sub(self.queued_to(peer));
             let shown = recently_used(&mut carried, js_sys::Date::now());
-            self.steer_upload(&upload, &mut growth, had, taken, total_size, routes.len(), shown);
-            if next == total_chunks || !in_send_window(next, acked) {
+            let end_size = (end as f64 * CHUNK_SIZE as f64).min(total_size);
+            self.steer_upload(&upload, &mut growth, had, taken, total_size, end_size, routes.len(), shown);
+            if next == end || !in_send_window(next, acked) {
                 sleep_ms(ACK_POLL_MS).await;
                 continue;
             }
@@ -585,10 +599,11 @@ impl RoomSession {
     /// send queues since; `connections`: the routes open for it; `shown`: those that carried
     /// chunks lately.
     #[allow(clippy::too_many_arguments)]
-    fn steer_upload(&self, upload: &Upload, growth: &mut LinkGrowth, had: u64, taken: u64, total_size: f64, connections: usize, shown: u8) {
+    fn steer_upload(&self, upload: &Upload, growth: &mut LinkGrowth, had: u64, taken: u64, total_size: f64, end_size: f64, connections: usize, shown: u8) {
         let now = js_sys::Date::now();
         let total = total_size as u64;
-        let decision = growth.update(now, taken, connections, total.saturating_sub(had + taken));
+        // What this run still has to send (a range ends before the file does).
+        let decision = growth.update(now, taken, connections, (end_size as u64).saturating_sub(had + taken));
         if decision != Growth::Hold {
             let rate = growth.rate().unwrap_or(0.0) / 1_048_576.0;
             log::info!("Upload to {}: {decision:?} at {rate:.1} MB/s over {connections} connections", crate::names::pubkey_tag(&upload.1));
@@ -704,13 +719,13 @@ impl RoomSession {
                 _ => return false,
             },
         };
-        // The author when we reach it, else a member holding a copy.
-        let Some(source) = self.pick_source(file_id, &author) else {
+        // The author when we reach it, and members holding a copy.
+        if self.usable_sources(file_id, &author).is_empty() {
             if !matches!(purpose, Purpose::View | Purpose::Zip) {
                 self.toast("file_unreachable");
             }
             return false;
-        };
+        }
         log::info!("Requesting {} ({} bytes)", name, size);
         let s = self.clone();
         let file_id = file_id.to_string();
@@ -723,7 +738,9 @@ impl RoomSession {
                 file_id.clone(),
                 Download {
                     author: author.clone(),
-                    source: source.clone(),
+                    schedule: Schedule::new(chunk_count(size as f64), 0),
+                    contributors: HashSet::new(),
+                    starved: None,
                     hasher: hashed.then(ContentHasher::default),
                     handle,
                     name,
@@ -739,7 +756,7 @@ impl RoomSession {
                     received: 0,
                     reorder: Reorder::default(),
                     total: None,
-                    acks: AckPacer::default(),
+                    acks: HashMap::new(),
                     meter: RateMeter::new(SPEED_WINDOW_MS),
                     speed_kb: 0,
                     speed_at: js_sys::Date::now(),
@@ -753,8 +770,7 @@ impl RoomSession {
             s.set_file_status(&file_id, FileTransferStatus::Downloading { progress: 0, speed_kb: 0, connections: 1 });
             #[cfg(feature = "e2e-hooks")]
             s.inner.files.requests_sent.set(s.inner.files.requests_sent.get() + 1);
-            let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.clone(), from_chunk: 0 };
-            if !s.send_direct(&source, request) {
+            if !s.feed_download(&file_id) {
                 s.abort_download(&file_id, FileTransferStatus::Interrupted);
                 if purpose != Purpose::Zip {
                     s.toast("toast_file_request_failed");
@@ -766,9 +782,9 @@ impl RoomSession {
 
     /// Stop a queued or running download and tell whoever is sending it.
     pub fn cancel_download(&self, file_id: &str) {
-        let author = self.inner.files.downloads.borrow().get(file_id).map(|d| d.source.clone());
-        if let Some(author) = author {
-            self.send_direct(&author, RoomBody::FileCancel { to: Some(author.clone()), file_id: file_id.to_string() });
+        let sources = self.inner.files.downloads.borrow().get(file_id).map(|d| d.schedule.sources()).unwrap_or_default();
+        for source in sources {
+            self.send_direct(&source, RoomBody::FileCancel { to: Some(source.clone()), file_id: file_id.to_string() });
         }
         self.abort_download(file_id, FileTransferStatus::Cancelled);
     }
@@ -819,11 +835,24 @@ impl RoomSession {
             return;
         }
         let mut downloads = self.inner.files.downloads.borrow_mut();
-        // Only the member we asked may feed the download, over their own connections.
-        let Some(download) = downloads.get_mut(&file_id).filter(|d| d.source == from) else {
+        // Only a member we asked may feed the download, over their own connections, and
+        // only with the chunks asked of them.
+        let Some(download) = downloads.get_mut(&file_id).filter(|d| d.schedule.accepts(from, header.chunk_index)) else {
             return;
         };
         let total = header.total_chunks;
+        // The file is not as long as its card (or listing) said. The one member sending all
+        // of it sets the length, as before; with several, nothing fits together.
+        if download.total.is_none() && total != download.schedule.total() {
+            let sole = download.received == 0 && download.schedule.sources() == [from.to_string()];
+            if !sole || total == 0 {
+                drop(downloads);
+                self.abort_download(&file_id, FileTransferStatus::Interrupted);
+                return;
+            }
+            download.schedule = Schedule::new(total, 0);
+            download.schedule.assign(from, 0, true);
+        }
         if total == 0 || header.chunk_index >= total || download.total.is_some_and(|t| t != total) {
             drop(downloads);
             self.abort_download(&file_id, FileTransferStatus::Interrupted);
@@ -831,7 +860,9 @@ impl RoomSession {
         }
         download.total = Some(total);
         download.first_chunk_at.get_or_insert_with(js_sys::Date::now);
-        download.routes_seen.insert(route, js_sys::Date::now());
+        download.routes_seen.insert((from.to_string(), route), js_sys::Date::now());
+        download.contributors.insert(from.to_string());
+        let head_before = download.reorder.next();
         // Early chunks wait for the gap before them. Stale ones are dropped: duplicates, and
         // leftovers from a run we cancelled before asking again (same file, same bytes per index).
         let mut failed = false;
@@ -877,7 +908,16 @@ impl RoomSession {
         let next = download.reorder.next();
         let done = next == total;
         let now = js_sys::Date::now();
-        let ack = download.acks.due(now, next, done);
+        // Confirmed to the sender: how far its own span got. Members whose span is whole
+        // have nothing to do until asked again.
+        let confirmed = download.schedule.span(from).map(|span| (download.reorder.first_missing_from(span.from).min(span.until), span.until));
+        let ack = confirmed.filter(|(got, until)| download.acks.entry(from.to_string()).or_default().due(now, *got, got == until)).map(|(got, _)| got);
+        let reorder = &download.reorder;
+        let finished = download.schedule.finished(|from| reorder.first_missing_from(from));
+        for source in &finished {
+            download.acks.remove(source);
+        }
+        let feed = !done && (!finished.is_empty() || (download.starved.is_some() && next != head_before));
         download.meter.record(now, download.received);
         let progress = (!done && now - download.last_ui_update >= 100.0).then(|| {
             download.last_ui_update = now;
@@ -892,8 +932,8 @@ impl RoomSession {
             ((next as f64 / total as f64 * 100.0) as u8, download.speed_kb, connections)
         });
         drop(downloads);
-        if ack {
-            let packet = encrypt_chunk(&self.inner.key, file_uuid.as_bytes(), next, total, &[]);
+        if let Some(got) = ack {
+            let packet = encrypt_chunk(&self.inner.key, file_uuid.as_bytes(), got, total, &[]);
             if let (Ok(packet), Some(link)) = (packet, self.link(from)) {
                 link.send_bytes(&packet);
             }
@@ -901,6 +941,9 @@ impl RoomSession {
         if !done {
             if let Some((progress, speed_kb, connections)) = progress {
                 self.set_file_status(&file_id, FileTransferStatus::Downloading { progress, speed_kb, connections });
+            }
+            if feed {
+                self.feed_download(&file_id);
             }
             return;
         }
@@ -915,7 +958,16 @@ impl RoomSession {
             (Some(hasher), Some(expected)) => {
                 if hasher.finish() != *expected {
                     log::warn!("A downloaded file doesn't match its card's hash: discarded");
-                    self.inner.files.bad_sources.borrow_mut().insert((file_id.clone(), from.to_string()));
+                    // One member sent it all: that one. Several: every one but the author,
+                    // whose card the hash is from.
+                    let author = done.author.clone();
+                    let blamed: Vec<String> = match done.contributors.len() {
+                        0 | 1 => vec![from.to_string()],
+                        _ => done.contributors.iter().filter(|pk| **pk != author).cloned().collect(),
+                    };
+                    for source in blamed {
+                        self.inner.files.bad_sources.borrow_mut().insert((file_id.clone(), source));
+                    }
                     self.inner.files.downloads.borrow_mut().insert(file_id.clone(), done);
                     self.abort_download(&file_id, FileTransferStatus::Interrupted);
                     self.toast("toast_file_corrupt");
@@ -930,11 +982,12 @@ impl RoomSession {
             millis: (now - done.first_chunk_at.unwrap_or(now) - done.paused_ms).max(0.0) as u64,
         };
         log::info!(
-            "Downloaded {} bytes in {:.1} s ({:.2} MB/s, up to {} connections)",
+            "Downloaded {} bytes in {:.1} s ({:.2} MB/s, up to {} connections, from {} members)",
             summary.bytes,
             summary.millis as f64 / 1000.0,
             summary.speed_kb() as f64 / 1024.0,
-            done.most_routes
+            done.most_routes,
+            done.contributors.len()
         );
         if done.purpose == Purpose::Zip {
             self.set_file_status(&file_id, FileTransferStatus::Completed { summary, withdrawn: false });
@@ -1114,9 +1167,10 @@ impl RoomSession {
     /// Route a file message by its author and (direct-only) recipient.
     pub(super) fn on_file_message(&self, author: &str, body: &RoomBody) {
         match body {
-            RoomBody::FileRequest { file_id, from_chunk, .. } => self.on_file_request(author, file_id, *from_chunk),
+            RoomBody::FileRequest { file_id, from_chunk, until_chunk, .. } => self.on_file_request(author, file_id, *from_chunk, *until_chunk),
             RoomBody::FileQueued { file_id, position, .. } => {
-                let ours = self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.source == author);
+                // Shown while that member is the only one sending.
+                let ours = self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.schedule.sources() == [author.to_string()]);
                 if ours {
                     self.set_file_status(file_id, FileTransferStatus::Queued { position: *position });
                 }
@@ -1135,9 +1189,9 @@ impl RoomSession {
                     // chunk (a queued one just leaves the line). They may ask again.
                     self.inner.files.active_transfers.borrow_mut().remove(&(file_id.clone(), author.to_string()));
                     self.finish_upload(file_id, author);
-                } else if self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.source == author) {
-                    // Our source no longer has it (or stopped): another holder may.
-                    if !self.switch_source(file_id) {
+                } else if self.drop_source(file_id, author, true) {
+                    // That member no longer has it (or stopped): another holder may.
+                    if !self.feed_or_resume(file_id) {
                         self.abort_download(file_id, FileTransferStatus::Cancelled);
                     }
                 }
@@ -1154,10 +1208,11 @@ impl RoomSession {
         files.active_transfers.borrow_mut().retain(|(_, peer), _| peer != remote);
         files.starts_at.borrow_mut().retain(|(_, peer), _| peer != remote);
         let from_them: Vec<String> =
-            files.downloads.borrow().iter().filter(|(_, d)| d.source == remote).map(|(id, _)| id.clone()).collect();
+            files.downloads.borrow().iter().filter(|(_, d)| d.schedule.span(remote).is_some()).map(|(id, _)| id.clone()).collect();
         for file_id in from_them {
-            // Another holder we reach takes over; otherwise the download waits.
-            if !self.switch_source(&file_id) {
+            // The holders we still reach take over what it owed; otherwise the download waits.
+            self.drop_source(&file_id, remote, false);
+            if !self.feed_or_resume(&file_id) {
                 self.pause_download(&file_id);
             }
         }
@@ -1179,10 +1234,10 @@ impl RoomSession {
     /// Paused downloads go on from the first chunk we lack, each from whoever can send it
     /// now (a link opened, or a member announced a copy).
     pub(super) fn resume_paused(&self) {
-        let paused: Vec<String> =
-            self.inner.files.downloads.borrow().iter().filter(|(_, d)| d.paused_since.is_some()).map(|(id, _)| id.clone()).collect();
-        for file_id in paused {
-            self.switch_source(&file_id);
+        // Running ones too: a member that just became reachable may take a range.
+        let all: Vec<String> = self.inner.files.downloads.borrow().keys().cloned().collect();
+        for file_id in all {
+            self.feed_or_resume(&file_id);
         }
     }
 
@@ -1199,38 +1254,132 @@ impl RoomSession {
         self.set_file_status(file_id, FileTransferStatus::Paused { progress });
     }
 
-    /// Ask someone who can send `file_id` now (its author, else a holder) for the rest of it,
-    /// from the first chunk we lack. `false`: nobody can right now.
-    fn switch_source(&self, file_id: &str) -> bool {
+    /// `source` sends nothing more of `file_id` to us (its link dropped, it left, it stopped):
+    /// what it still owed is asked of someone again. `out`: never of it. Returns whether it
+    /// was sending.
+    fn drop_source(&self, file_id: &str, source: &str, out: bool) -> bool {
+        let mut downloads = self.inner.files.downloads.borrow_mut();
+        let Some(d) = downloads.get_mut(file_id) else {
+            return false;
+        };
+        if out {
+            d.schedule.strike(source, true);
+        }
+        let Some(span) = d.schedule.span(source) else {
+            return false;
+        };
+        let missing = d.reorder.first_missing_from(span.from);
+        d.schedule.release(source, missing);
+        d.acks.remove(source);
+        true
+    }
+
+    /// Ask every member that can send `file_id` now and has nothing to do for chunks: the
+    /// only one for all that is left, several for a range each. Returns whether anyone is
+    /// sending afterwards.
+    fn feed_download(&self, file_id: &str) -> bool {
         let Some(author) = self.inner.files.downloads.borrow().get(file_id).map(|d| d.author.clone()) else {
             return false;
         };
-        let Some(source) = self.pick_source(file_id, &author) else {
-            return false;
-        };
-        let now = js_sys::Date::now();
-        let (from_chunk, progress) = {
+        let usable = self.usable_sources(file_id, &author);
+        let mut requests = Vec::new();
+        {
             let mut downloads = self.inner.files.downloads.borrow_mut();
             let Some(d) = downloads.get_mut(file_id) else {
                 return false;
             };
-            if let Some(since) = d.paused_since.take() {
-                d.paused_ms += now - since;
+            let head = d.reorder.next();
+            let total = d.schedule.total();
+            let able: Vec<&String> = usable.iter().filter(|pk| !d.schedule.struck_out(pk)).collect();
+            let alone = able.len() == 1;
+            let mut starved = false;
+            for source in able {
+                if d.schedule.span(source).is_some() {
+                    continue;
+                }
+                match d.schedule.assign(source, head, alone) {
+                    Some(span) => {
+                        d.acks.insert(source.clone(), AckPacer::default());
+                        requests.push((source.clone(), span.from, (span.until < total).then_some(span.until)));
+                    }
+                    // Nothing for it inside the window: asked again once the head moves.
+                    None => starved |= head < total,
+                }
             }
-            d.last_ui_update = now;
-            d.source = source.clone();
-            d.routes_seen.clear();
-            let next = d.reorder.next();
-            (next, d.total.map_or(0, |total| (next as f64 / total as f64 * 100.0) as u8))
-        };
-        log::info!("Resuming a download from chunk {from_chunk} (from {})", crate::names::pubkey_tag(&source));
-        self.set_file_status(file_id, FileTransferStatus::Downloading { progress, speed_kb: 0, connections: 1 });
-        let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.to_string(), from_chunk };
-        if !self.send_direct(&source, request) {
-            self.pause_download(file_id);
+            d.starved = if starved { d.starved.or(Some(js_sys::Date::now())) } else { None };
+        }
+        for (source, from_chunk, until_chunk) in requests {
+            let request = RoomBody::FileRequest { to: source.clone(), file_id: file_id.to_string(), from_chunk, until_chunk };
+            if !self.send_direct(&source, request) {
+                self.drop_source(file_id, &source, false);
+            }
+        }
+        self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| !d.schedule.is_idle())
+    }
+
+    /// Feed `file_id`, and take it out of its pause when someone sends again. `false`:
+    /// nobody can right now.
+    fn feed_or_resume(&self, file_id: &str) -> bool {
+        let was_idle = self.inner.files.downloads.borrow().get(file_id).is_some_and(|d| d.schedule.is_idle());
+        if !self.feed_download(file_id) {
             return false;
         }
+        let now = js_sys::Date::now();
+        let resumed = {
+            let mut downloads = self.inner.files.downloads.borrow_mut();
+            let Some(d) = downloads.get_mut(file_id) else {
+                return false;
+            };
+            let paused = d.paused_since.take();
+            if let Some(since) = paused {
+                d.paused_ms += now - since;
+            }
+            (paused.is_some() || was_idle).then(|| {
+                d.last_ui_update = now;
+                d.routes_seen.clear();
+                let next = d.reorder.next();
+                let progress = (next as f64 / d.schedule.total().max(1) as f64 * 100.0) as u8;
+                (next, progress, d.schedule.sources())
+            })
+        };
+        if let Some((from_chunk, progress, sources)) = resumed {
+            let tags: Vec<String> = sources.iter().map(|pk| crate::names::pubkey_tag(pk)).collect();
+            log::info!("Resuming a download from chunk {from_chunk} (from {})", tags.join(", "));
+            self.set_file_status(file_id, FileTransferStatus::Downloading { progress, speed_kb: 0, connections: 1 });
+        }
         true
+    }
+
+    /// Every tick: when a member has had nothing to do for `RANGE_STALL_MS` because of the
+    /// one sending the first missing chunk, that one is replaced; twice, and it gets no more
+    /// of that download.
+    pub(super) fn downloads_tick(&self) {
+        let now = js_sys::Date::now();
+        let stalled: Vec<(String, String, String)> = self
+            .inner
+            .files
+            .downloads
+            .borrow()
+            .iter()
+            .filter(|(_, d)| d.paused_since.is_none() && d.starved.is_some_and(|since| now - since >= RANGE_STALL_MS))
+            .filter_map(|(id, d)| Some((id.clone(), d.author.clone(), d.schedule.holder_of(d.reorder.next())?.to_string())))
+            .collect();
+        for (file_id, author, slow) in stalled {
+            let spare = self.usable_sources(&file_id, &author).into_iter().any(|pk| {
+                pk != slow && self.inner.files.downloads.borrow().get(&file_id).is_some_and(|d| d.schedule.span(&pk).is_none() && !d.schedule.struck_out(&pk))
+            });
+            if !spare {
+                continue;
+            }
+            log::info!("A download waits on {}: asking another member for those chunks", crate::names::pubkey_tag(&slow));
+            if let Some(d) = self.inner.files.downloads.borrow_mut().get_mut(&file_id) {
+                d.schedule.strike(&slow, false);
+                d.starved = None;
+            }
+            self.send_direct(&slow, RoomBody::FileCancel { to: Some(slow.clone()), file_id: file_id.clone() });
+            self.drop_source(&file_id, &slow, false);
+            self.feed_download(&file_id);
+        }
     }
 
     // ---- Mirrors ----------------------------------------------------------------------
@@ -1242,16 +1391,17 @@ impl RoomSession {
         own.or_else(|| files.mirrored.borrow().iter().find(|m| m.file_id == file_id).map(|m| m.file.clone()))
     }
 
-    /// Whom to ask for `file_id` right now: its author over an open link, else a member
-    /// that announced a copy, is linked with us and didn't send us bad bytes for it.
-    fn pick_source(&self, file_id: &str, author: &str) -> Option<String> {
+    /// Whom to ask for `file_id` right now, at most `MAX_SOURCES`: its author over an open
+    /// link, and members that announced a copy, are linked with us and didn't send us bad
+    /// bytes for it.
+    fn usable_sources(&self, file_id: &str, author: &str) -> Vec<String> {
         let files = &self.inner.files;
         let links = self.inner.links.borrow();
         let bad = files.bad_sources.borrow();
         let usable = |pk: &str| {
             pk != self.inner.me && links.get(pk).is_some_and(|l| l.is_open()) && !bad.contains(&(file_id.to_string(), pk.to_string()))
         };
-        files.board.borrow().source(file_id, author, usable)
+        files.board.borrow().sources(file_id, author, MAX_SOURCES, usable)
     }
 
     /// Whether anyone in the room (present or away) can still send `file_id`: its author, or
@@ -1404,12 +1554,13 @@ impl RoomSession {
             .downloads
             .borrow()
             .iter()
-            .filter(|(_, d)| d.source == member || d.author == member || d.paused_since.is_some())
+            .filter(|(_, d)| d.schedule.span(member).is_some() || d.author == member || d.paused_since.is_some())
             .map(|(id, d)| (id.clone(), d.author.clone()))
             .collect();
         for (file_id, author) in affected {
-            let waiting = files.downloads.borrow().get(&file_id).is_some_and(|d| d.source == member || d.paused_since.is_some());
-            if !waiting || self.switch_source(&file_id) {
+            let sent = self.drop_source(&file_id, member, true);
+            let paused = files.downloads.borrow().get(&file_id).is_some_and(|d| d.paused_since.is_some());
+            if !(sent || paused) || self.feed_or_resume(&file_id) {
                 continue;
             }
             if self.has_holder(&file_id, &author) {

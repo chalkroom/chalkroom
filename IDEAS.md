@@ -2,11 +2,11 @@
 
 Feature ideas not yet planned. Each must keep the invariants in `AGENTS.md` (RAM only, no server in the path, rules enforced by honest clients).
 
-Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27).
+Built since this list was written, so not listed below: waiting room (Phase 21), file mirrors (Phase 22), mesh map (Phase 23), local captions (Phase 24), verify a member (Phase 25), disappearing messages (Phase 26), whole-folder download as a zip (Phase 27), join muted and the typing switch (Phase 28), downloads from several holders at once (Phase 29), voice through a mutual member (Phase 30).
 
 ## Closing known limits
 
-- **Media through a mutual member**: for pairs that can't link directly (the NAT limit), a member both can reach forwards their audio/video packets, sealed end to end with encoded transforms so the forwarder sees nothing. Calls without TURN.
+- **Video through a mutual member**: voice already goes through a member both can reach (Phase 30); camera and screen would cost that member megabits per pair, so they would need the forwarder's consent and a low-bitrate preset.
 - **UDP in dchat-host**: forward UDP ports alongside TCP.
 - **Virtual LAN ("LAN party")**: dchat-host creates a virtual network interface and the mesh acts as a switch (Hamachi without a server).
 

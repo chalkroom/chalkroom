@@ -3,6 +3,7 @@
 
 use protocol::ice_privacy::{scrub_sdp, AddressGate, RELEASE_WITHOUT_PUBLIC_MS};
 use protocol::tunnel::TUNNEL_LABEL;
+use protocol::relay_voice::VOICE_LABEL;
 use protocol::{IceCandidateData, InputLane, SignalPayload, INPUT_EVENTS_LABEL, INPUT_STATE_LABEL};
 use futures::channel::oneshot;
 use std::cell::{Cell, RefCell};
@@ -25,6 +26,8 @@ const CHAT_BUFFER_LOW_THRESHOLD: u32 = 64 * 1024;
 const ICE_BATCH_DELAY_MS: i32 = 100;
 /// Pointer and controller states are dropped rather than queued behind this much data.
 const INPUT_STATE_MAX_BUFFERED: u32 = 8 * 1024;
+/// Relayed voice frames are dropped, not queued, past about a second of them.
+const VOICE_MAX_BUFFERED: u32 = 8 * 1024;
 const ICE_BATCH_MAX: usize = 10;
 /// A link stuck in "disconnected" this long counts as lost (a killed tab only reaches
 /// "failed" after the ~30 s ICE consent timeout); a real member reconnects via presence.
@@ -49,6 +52,8 @@ pub enum LinkEvent {
     Input { lane: InputLane, packet: Vec<u8> },
     /// A sealed forwarded-service packet arrived on the tunnel channel.
     Tunnel(Vec<u8>),
+    /// A sealed voice packet (`protocol::relay_voice`) arrived on the voice channel.
+    Voice(Vec<u8>),
 }
 
 /// Receives `(remote pubkey, link id, event)`. The id tells a replaced link's late
@@ -84,6 +89,8 @@ pub struct PeerLink {
     input_state: Rc<RefCell<Option<RtcDataChannel>>>,
     /// Forwarded services (`protocol::tunnel`): ordered and reliable.
     tunnel: Rc<RefCell<Option<RtcDataChannel>>>,
+    /// Voice through a mutual member (`protocol::relay_voice`): unordered, never retransmitted.
+    voice: Rc<RefCell<Option<RtcDataChannel>>>,
     /// Candidates that arrived before the remote description (relays can reorder).
     pending_ice: RefCell<Vec<IceCandidateData>>,
     /// Our candidates and descriptions on their way to `remote` (local addresses kept back).
@@ -135,6 +142,7 @@ impl PeerLink {
             input_events: Rc::new(RefCell::new(None)),
             input_state: Rc::new(RefCell::new(None)),
             tunnel: Rc::new(RefCell::new(None)),
+            voice: Rc::new(RefCell::new(None)),
             pending_ice: RefCell::new(Vec::new()),
             gate,
             closed: Rc::new(Cell::new(false)),
@@ -168,8 +176,11 @@ impl PeerLink {
             attach_input_callbacks(&state_dc, &link.remote, id, InputLane::State, on_event.clone());
             *link.input_state.borrow_mut() = Some(state_dc);
             let tunnel_dc = link.pc.create_data_channel_with_data_channel_dict(TUNNEL_LABEL, &init);
-            attach_tunnel_callbacks(&tunnel_dc, &link.remote, id, on_event);
+            attach_tunnel_callbacks(&tunnel_dc, &link.remote, id, on_event.clone());
             *link.tunnel.borrow_mut() = Some(tunnel_dc);
+            let voice_dc = link.pc.create_data_channel_with_data_channel_dict(VOICE_LABEL, &lossy);
+            attach_voice_callbacks(&voice_dc, &link.remote, id, on_event);
+            *link.voice.borrow_mut() = Some(voice_dc);
         } else {
             let chat = link.chat.clone();
             let chat_drain_notify = link.chat_drain_notify.clone();
@@ -178,6 +189,7 @@ impl PeerLink {
             let input_events = link.input_events.clone();
             let input_state = link.input_state.clone();
             let tunnel = link.tunnel.clone();
+            let voice = link.voice.clone();
             let remote = link.remote.clone();
             let on_dc = Closure::wrap(Box::new(move |ev: RtcDataChannelEvent| {
                 let dc = ev.channel();
@@ -202,6 +214,10 @@ impl PeerLink {
                     TUNNEL_LABEL => {
                         attach_tunnel_callbacks(&dc, &remote, id, on_event.clone());
                         *tunnel.borrow_mut() = Some(dc);
+                    }
+                    VOICE_LABEL => {
+                        attach_voice_callbacks(&dc, &remote, id, on_event.clone());
+                        *voice.borrow_mut() = Some(dc);
                     }
                     _ => {}
                 }
@@ -306,6 +322,16 @@ impl PeerLink {
         }
     }
 
+    /// Send a sealed voice packet; dropped when the channel is backed up (late voice is no use).
+    pub fn send_voice(&self, packet: &[u8]) -> bool {
+        match self.voice.borrow().as_ref() {
+            Some(dc) if dc.ready_state() == RtcDataChannelState::Open && dc.buffered_amount() <= VOICE_MAX_BUFFERED => {
+                dc.send_with_u8_array(packet).is_ok()
+            }
+            _ => false,
+        }
+    }
+
     /// Send a sealed forwarded-service packet. Each stream's window bounds what can queue.
     pub fn send_tunnel(&self, packet: &[u8]) -> bool {
         match self.tunnel.borrow().as_ref() {
@@ -329,7 +355,7 @@ impl PeerLink {
         for tx in self.file_drain_notify.borrow_mut().drain(..).chain(self.chat_drain_notify.borrow_mut().drain(..)) {
             let _ = tx.send(());
         }
-        for channel in [&self.chat, &self.files, &self.input_events, &self.input_state, &self.tunnel] {
+        for channel in [&self.chat, &self.files, &self.input_events, &self.input_state, &self.tunnel, &self.voice] {
             if let Some(dc) = channel.borrow().as_ref() {
                 dc.close();
             }
@@ -556,6 +582,20 @@ fn attach_input_callbacks(dc: &RtcDataChannel, remote: &str, id: u64, lane: Inpu
     let on_message = Closure::wrap(Box::new(move |ev: MessageEvent| {
         if let Ok(buffer) = ev.data().dyn_into::<js_sys::ArrayBuffer>() {
             on_event(&remote, id, LinkEvent::Input { lane, packet: js_sys::Uint8Array::new(&buffer).to_vec() });
+        }
+    }) as Box<dyn FnMut(MessageEvent)>);
+    dc.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
+    on_message.forget();
+}
+
+fn attach_voice_callbacks(dc: &RtcDataChannel, remote: &str, id: u64, on_event: LinkEventHandler) {
+    dc.set_binary_type(RtcDataChannelType::Arraybuffer);
+    let remote = remote.to_string();
+    let on_message = Closure::wrap(Box::new(move |ev: MessageEvent| {
+        if let Ok(buffer) = ev.data().dyn_into::<js_sys::ArrayBuffer>() {
+            if buffer.byte_length() as usize <= protocol::relay_voice::MAX_PACKET_BYTES {
+                on_event(&remote, id, LinkEvent::Voice(js_sys::Uint8Array::new(&buffer).to_vec()));
+            }
         }
     }) as Box<dyn FnMut(MessageEvent)>);
     dc.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
