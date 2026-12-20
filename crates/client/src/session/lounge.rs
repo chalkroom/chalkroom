@@ -38,6 +38,8 @@ pub(super) struct VoiceInfo {
     pub mic_muted: bool,
     pub video: VideoKind,
     pub video_ts: u64,
+    /// It can exchange voice through a mutual member (`relay_voice`).
+    pub relay: bool,
 }
 
 #[derive(Default)]
@@ -128,8 +130,10 @@ impl RoomSession {
     // ---- Controls ----------------------------------------------------------------------
 
     /// Capture the mic and enter the lounge. Call from a user gesture (it also starts
-    /// the Web Audio meter and unlocks remote audio playback).
-    pub fn join_voice(&self) {
+    /// the Web Audio meter and unlocks remote audio playback). `muted`: enter with the
+    /// microphone muted (the person's setting, or how they were before a rekey): the track
+    /// is disabled before any member is sent a sample of it.
+    pub fn join_voice(&self, muted: bool) {
         let lounge = &self.inner.lounge;
         if self.my_voice().in_voice || lounge.joining.get() || self.inner.closed.get() {
             return;
@@ -175,6 +179,7 @@ impl RoomSession {
                 track.stop();
                 return;
             };
+            track.set_enabled(!muted);
             stream.add_track(&track);
             *s.inner.lounge.local_stream.borrow_mut() = Some(stream);
             if fell_back {
@@ -185,7 +190,7 @@ impl RoomSession {
             s.publish_voice(|v| {
                 v.in_voice = true;
                 v.voice_ts = now;
-                v.mic_muted = false;
+                v.mic_muted = muted;
                 v.video = VideoKind::None;
                 v.video_ts = 0;
             });
@@ -212,6 +217,7 @@ impl RoomSession {
         if let Some(meter) = lounge.meter.borrow_mut().as_mut() {
             meter.unwatch(&self.inner.me);
         }
+        self.close_relay_voice();
         if lounge.speaker_muted.replace(false) {
             media::set_remote_audio_muted(false);
         }
@@ -533,6 +539,7 @@ impl RoomSession {
             mic_muted: info.mic_muted,
             video: info.video,
             video_ts: info.video_ts,
+            relay: super::relay_voice::supported(),
         });
     }
 
@@ -611,7 +618,7 @@ impl RoomSession {
         self.update_lounge_ui();
     }
 
-    fn in_voice_seat(&self, pubkey: &str) -> bool {
+    pub(super) fn in_voice_seat(&self, pubkey: &str) -> bool {
         self.voice_of(pubkey).in_voice && !self.inner.lounge.voice_evicted.borrow().contains(pubkey)
     }
 
@@ -807,18 +814,7 @@ impl RoomSession {
             target.add_track(&track);
         }
         if track.kind() == "audio" {
-            let sink = lounge.devices.borrow().speaker.clone().unwrap_or_default();
-            if let Some(promise) = media::play_remote_audio(remote, &target, lounge.speaker_muted.get(), &sink) {
-                let s = self.clone();
-                wasm_bindgen_futures::spawn_local(async move {
-                    if JsFuture::from(promise).await.is_err() {
-                        s.toast("toast_tap_audio");
-                    }
-                });
-            }
-            if let Some(meter) = lounge.meter.borrow_mut().as_mut() {
-                meter.watch(remote, &target);
-            }
+            self.play_member_audio(remote, &target);
         }
         self.attach_lounge_media();
     }
@@ -843,6 +839,8 @@ impl RoomSession {
     // ---- UI ----------------------------------------------------------------------------
 
     fn update_lounge_ui(&self) {
+        self.sync_relay_voice();
+        let relayed = self.relayed_voice_members();
         let me = self.inner.me.clone();
         let present = self.inner.present.borrow().clone();
         let names = self.inner.names.borrow();
@@ -864,12 +862,50 @@ impl RoomSession {
                 mic_muted: v.mic_muted,
                 video: if video_evicted.contains(pk) { VideoKind::None } else { v.video },
                 has_media_link: *pk == me || links.get(pk).is_some_and(|l| l.is_open()),
+                relayed: relayed.contains(pk),
             })
             .collect();
         drop((names, links, video_evicted, states));
         self.inner.signals.lounge.set(members);
         self.refresh_my_voice();
         self.attach_lounge_media();
+    }
+
+    /// Every tick: links and the roster change without a lounge message.
+    pub(super) fn relay_voice_tick(&self) {
+        let before = self.relayed_voice_members();
+        self.sync_relay_voice();
+        if before != self.relayed_voice_members() {
+            self.update_lounge_ui();
+        }
+    }
+
+    /// Members that announced they can exchange voice through a mutual member.
+    pub(super) fn relay_capable(&self) -> Vec<String> {
+        self.inner.lounge.states.borrow().iter().filter(|(_, v)| v.relay).map(|(pk, _)| pk.clone()).collect()
+    }
+
+    /// Play `stream` as `member`'s voice (their `<audio>`, the chosen speaker, the speaking ring).
+    pub(super) fn play_member_audio(&self, member: &str, stream: &MediaStream) {
+        let lounge = &self.inner.lounge;
+        let sink = lounge.devices.borrow().speaker.clone().unwrap_or_default();
+        if let Some(promise) = media::play_remote_audio(member, stream, lounge.speaker_muted.get(), &sink) {
+            let s = self.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                if JsFuture::from(promise).await.is_err() {
+                    s.toast("toast_tap_audio");
+                }
+            });
+        }
+        if let Some(meter) = lounge.meter.borrow_mut().as_mut() {
+            meter.watch(member, stream);
+        }
+    }
+
+    pub(super) fn unwatch_speaking(&self, member: &str) {
+        if let Some(meter) = self.inner.lounge.meter.borrow_mut().as_mut() {
+            meter.unwatch(member);
+        }
     }
 
     fn refresh_my_voice(&self) {

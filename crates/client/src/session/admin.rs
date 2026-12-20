@@ -184,7 +184,8 @@ impl RoomSession {
         };
         self.inner.rekeying.set(true);
         self.keep_for_away_members(envelope, kicked, grants);
-        let rejoin_voice = self.my_voice().in_voice;
+        let mine = self.my_voice();
+        let (rejoin_voice, rejoin_muted) = (mine.in_voice, mine.mic_muted);
         let s = self.clone();
         set_timeout(
             move || {
@@ -215,6 +216,7 @@ impl RoomSession {
                     room: grant.room,
                     key,
                     rejoin_voice,
+                    rejoin_muted,
                     carry,
                 }));
             },

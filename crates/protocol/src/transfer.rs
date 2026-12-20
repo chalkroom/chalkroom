@@ -106,6 +106,155 @@ impl<T> Reorder<T> {
         }
         ready
     }
+
+    /// The first chunk at or after `from` that is neither delivered nor held.
+    pub fn first_missing_from(&self, from: u32) -> u32 {
+        let mut index = from.max(self.next);
+        while self.ahead.contains_key(&index) {
+            index += 1;
+        }
+        index
+    }
+}
+
+/// Chunks asked of one holder at a time when several feed a download (4 MiB).
+pub const RANGE_CHUNKS: u32 = 64;
+/// How many members feed one download at once.
+pub const MAX_SOURCES: usize = 4;
+/// The holder of the first missing chunk is replaced once another holder has had nothing
+/// to do for this long because of it.
+pub const RANGE_STALL_MS: f64 = 4000.0;
+/// A holder replaced this often gets no more of that download.
+pub const MAX_STRIKES: u8 = 2;
+
+/// Chunks `from..until` of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub from: u32,
+    pub until: u32,
+}
+
+/// Downloader side: which holder sends which chunks of one file. One holder is asked for
+/// everything that is left, as before; with several, each gets a range of [`RANGE_CHUNKS`]
+/// at a time, never one that ends past the reorder window, so a faster holder simply gets
+/// more ranges. Chunks are taken from a member only inside the span it was asked for.
+#[derive(Debug, Default)]
+pub struct Schedule {
+    total: u32,
+    /// The first chunk nobody was asked for yet.
+    frontier: u32,
+    /// Spans asked for and given back (their holder dropped or was replaced), lowest first.
+    holes: Vec<Span>,
+    asked: BTreeMap<String, Span>,
+    strikes: BTreeMap<String, u8>,
+}
+
+impl Schedule {
+    /// A file of `total` chunks of which the first `start` are already here.
+    pub fn new(total: u32, start: u32) -> Self {
+        Self { total, frontier: start.min(total), ..Self::default() }
+    }
+
+    pub fn total(&self) -> u32 {
+        self.total
+    }
+
+    /// The members asked for chunks right now.
+    pub fn sources(&self) -> Vec<String> {
+        self.asked.keys().cloned().collect()
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.asked.is_empty()
+    }
+
+    pub fn span(&self, source: &str) -> Option<Span> {
+        self.asked.get(source).copied()
+    }
+
+    /// Whether chunk `index` may come from `source`.
+    pub fn accepts(&self, source: &str, index: u32) -> bool {
+        self.asked.get(source).is_some_and(|s| s.from <= index && index < s.until)
+    }
+
+    /// Whether `source` gets no more of this download.
+    pub fn struck_out(&self, source: &str) -> bool {
+        self.strikes.get(source).is_some_and(|n| *n >= MAX_STRIKES)
+    }
+
+    /// `source` was replaced once more; `out`: it gets nothing more whatever the count
+    /// (it said it no longer has the file).
+    pub fn strike(&mut self, source: &str, out: bool) {
+        let strikes = self.strikes.entry(source.to_string()).or_default();
+        *strikes = if out { MAX_STRIKES } else { strikes.saturating_add(1) };
+    }
+
+    /// What to ask of `source`, which has nothing to do. `head`: the first chunk not yet
+    /// written (`Reorder::next`). `alone`: no other member can send the file right now, so
+    /// it gets all that is left. `None`: nothing for it now (done, or the window is full).
+    pub fn assign(&mut self, source: &str, head: u32, alone: bool) -> Option<Span> {
+        if self.asked.contains_key(source) || self.struck_out(source) {
+            return None;
+        }
+        let cut = |span: Span| if alone { span } else { Span { from: span.from, until: span.until.min(span.from.saturating_add(RANGE_CHUNKS)) } };
+        let fits = |span: Span| alone || span.until <= head.saturating_add(SEND_WINDOW_CHUNKS);
+        let span = match self.holes.first().copied() {
+            Some(hole) => {
+                let span = cut(hole);
+                if !fits(span) {
+                    return None;
+                }
+                if span.until == hole.until {
+                    self.holes.remove(0);
+                } else {
+                    self.holes[0].from = span.until;
+                }
+                span
+            }
+            None => {
+                if self.frontier >= self.total {
+                    return None;
+                }
+                let span = cut(Span { from: self.frontier, until: self.total });
+                if !fits(span) {
+                    return None;
+                }
+                self.frontier = span.until;
+                span
+            }
+        };
+        self.asked.insert(source.to_string(), span);
+        Some(span)
+    }
+
+    /// `source` sends nothing more of its span (lost, replaced, or it stopped). `missing`:
+    /// the first chunk of the span still lacking (`Reorder::first_missing_from(span.from)`);
+    /// from there on it is asked of someone again.
+    pub fn release(&mut self, source: &str, missing: u32) {
+        let Some(span) = self.asked.remove(source) else {
+            return;
+        };
+        let from = missing.max(span.from);
+        if from < span.until {
+            self.holes.push(Span { from, until: span.until });
+            self.holes.sort_by_key(|s| s.from);
+        }
+    }
+
+    /// The members whose whole span arrived (`first_missing` as for `release`): they have
+    /// nothing to do now.
+    pub fn finished(&mut self, first_missing: impl Fn(u32) -> u32) -> Vec<String> {
+        let done: Vec<String> = self.asked.iter().filter(|(_, s)| first_missing(s.from) >= s.until).map(|(pk, _)| pk.clone()).collect();
+        for source in &done {
+            self.asked.remove(source);
+        }
+        done
+    }
+
+    /// Who was asked for chunk `index`.
+    pub fn holder_of(&self, index: u32) -> Option<&str> {
+        self.asked.iter().find(|(_, s)| s.from <= index && index < s.until).map(|(pk, _)| pk.as_str())
+    }
 }
 
 /// Downloader side: when to confirm progress to the author.
@@ -493,4 +642,82 @@ mod tests {
         assert_eq!(step(&mut g, 1), Growth::Hold);
         assert_eq!(g.phase, Phase::Done);
     }
+    #[test]
+    fn reorder_knows_the_first_missing_chunk_of_a_range() {
+        let mut reorder = Reorder::default();
+        reorder.accept(0, ());
+        reorder.accept(64, ());
+        reorder.accept(65, ());
+        reorder.accept(67, ());
+        assert_eq!(reorder.first_missing_from(0), 1);
+        assert_eq!(reorder.first_missing_from(64), 66);
+        assert_eq!(reorder.first_missing_from(67), 68);
+        assert_eq!(reorder.first_missing_from(200), 200);
+    }
+
+    #[test]
+    fn one_holder_is_asked_for_everything() {
+        let mut schedule = Schedule::new(1000, 0);
+        assert_eq!(schedule.assign("a", 0, true), Some(Span { from: 0, until: 1000 }));
+        assert_eq!(schedule.assign("a", 0, true), None);
+        assert!(schedule.accepts("a", 999) && !schedule.accepts("a", 1000) && !schedule.accepts("b", 0));
+        // Lost at chunk 300: whoever comes next gets the rest.
+        schedule.release("a", 300);
+        assert!(schedule.is_idle());
+        assert_eq!(schedule.assign("b", 300, true), Some(Span { from: 300, until: 1000 }));
+        assert_eq!(schedule.finished(|_| 1000), vec!["b".to_string()]);
+        assert_eq!(schedule.assign("b", 1000, true), None);
+    }
+
+    #[test]
+    fn several_holders_get_ranges_inside_the_window() {
+        let mut schedule = Schedule::new(10_000, 0);
+        assert_eq!(schedule.assign("a", 0, false), Some(Span { from: 0, until: 64 }));
+        assert_eq!(schedule.assign("b", 0, false), Some(Span { from: 64, until: 128 }));
+        assert_eq!(schedule.holder_of(100), Some("b"));
+        assert!(!schedule.accepts("b", 10) && !schedule.accepts("a", 64));
+        // b is fast: it finishes range after range while a sits on the first one.
+        let mut given = 128;
+        loop {
+            assert_eq!(schedule.finished(|from| if from == 0 { 0 } else { u32::MAX }), vec!["b".to_string()]);
+            match schedule.assign("b", 0, false) {
+                Some(span) => {
+                    assert_eq!(span, Span { from: given, until: given + 64 });
+                    given += 64;
+                }
+                None => break,
+            }
+        }
+        // Nothing may end past what the reorder buffer keeps.
+        assert_eq!(given, SEND_WINDOW_CHUNKS);
+        // a is replaced at chunk 10: b gets what a still owed, a has one strike.
+        schedule.strike("a", false);
+        schedule.release("a", 10);
+        assert_eq!(schedule.assign("b", 10, false), Some(Span { from: 10, until: 64 }));
+        assert!(!schedule.struck_out("a"));
+        assert_eq!(schedule.assign("a", 10, false), None);
+        assert_eq!(schedule.assign("a", 64, false), Some(Span { from: 512, until: 576 }));
+        schedule.strike("a", false);
+        schedule.release("a", 512);
+        assert!(schedule.struck_out("a"));
+        assert_eq!(schedule.assign("a", 10, false), None);
+        // The hole a left is the next thing asked for, cut to a range.
+        assert_eq!(schedule.finished(|_| u32::MAX), vec!["b".to_string()]);
+        assert_eq!(schedule.assign("b", 500, false), Some(Span { from: 512, until: 576 }));
+    }
+
+    #[test]
+    fn the_last_range_ends_with_the_file_and_a_holder_without_it_is_out() {
+        let mut schedule = Schedule::new(100, 0);
+        assert_eq!(schedule.assign("a", 0, false), Some(Span { from: 0, until: 64 }));
+        assert_eq!(schedule.assign("b", 0, false), Some(Span { from: 64, until: 100 }));
+        assert_eq!(schedule.assign("c", 0, false), None);
+        schedule.strike("b", true);
+        schedule.release("b", 70);
+        assert!(schedule.struck_out("b"));
+        assert_eq!(schedule.assign("c", 0, false), Some(Span { from: 70, until: 100 }));
+        // A download resumed at chunk 40 starts there.
+        assert_eq!(Schedule::new(100, 40).assign("a", 40, true), Some(Span { from: 40, until: 100 }));
+    }
+
 }

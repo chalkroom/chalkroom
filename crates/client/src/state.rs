@@ -188,8 +188,10 @@ pub struct LoungeMemberUi {
     pub is_self: bool,
     pub mic_muted: bool,
     pub video: VideoKind,
-    /// Media needs a direct link; relayed members are listed but silent.
+    /// Camera, screen and files need a direct link.
     pub has_media_link: bool,
+    /// No direct link, but voice goes through a mutual member (sealed end to end).
+    pub relayed: bool,
 }
 
 /// This tab's own lounge controls.
@@ -506,6 +508,8 @@ pub struct RekeyTarget {
     pub key: [u8; KEY_LENGTH],
     /// Rejoin the voice lounge in the new room.
     pub rejoin_voice: bool,
+    /// With the microphone muted, as it was.
+    pub rejoin_muted: bool,
     pub carry: SessionCarry,
 }
 

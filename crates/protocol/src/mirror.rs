@@ -99,6 +99,14 @@ impl MirrorBoard {
         }
         self.holders(file_id).into_iter().find(|pk| *pk != author && usable(pk)).map(str::to_string)
     }
+
+    /// Everyone to ask for `file_id` at once, at most `max`: its author first when `usable`,
+    /// then the usable members holding a copy, lowest pubkey first.
+    pub fn sources(&self, file_id: &str, author: &str, max: usize, usable: impl Fn(&str) -> bool) -> Vec<String> {
+        let first = usable(author).then_some(author);
+        let holders = self.holders(file_id);
+        first.into_iter().chain(holders.into_iter().filter(|pk| *pk != author && usable(pk))).take(max).map(str::to_string).collect()
+    }
 }
 
 #[cfg(test)]

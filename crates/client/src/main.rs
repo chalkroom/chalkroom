@@ -105,6 +105,9 @@ fn App() -> impl IntoView {
     let (password_wanted, set_password_wanted) = signal(false);
     // Spell checking the message boxes (some browsers' enhanced spell check sends text away).
     let (spellcheck_on, set_spellcheck_on) = signal(true);
+    // Enter voice with the microphone muted; tell the room while we type. RAM only.
+    let (join_muted, set_join_muted) = signal(false);
+    let (typing_on, set_typing_on) = signal(true);
     // Relay choice: what the link already says, else public; a deployment can pre-fill its
     // own relay address at build time (DCHAT_RELAY_URL).
     let initial_relays = fragment_relay_choice();
@@ -464,7 +467,7 @@ fn App() -> impl IntoView {
             set_rekey.set(None);
             if let Some(session) = start_session(target.room, target.key, Some(target.carry)) {
                 if target.rejoin_voice {
-                    session.join_voice();
+                    session.join_voice(target.rejoin_muted);
                 }
             }
         }
@@ -899,7 +902,8 @@ fn App() -> impl IntoView {
     });
     let join_voice = move |_| {
         set_voice_prompt.set(None);
-        with_session(&|s| s.join_voice());
+        let muted = join_muted.get_untracked();
+        with_session(&|s| s.join_voice(muted));
     };
     let apply_audio_settings = move |settings: AudioSettings| {
         set_audio_settings.set(settings);
@@ -2576,7 +2580,9 @@ fn App() -> impl IntoView {
                     on:input=move |ev| {
                         let target: HtmlInputElement = event_target(&ev);
                         set_input_text.set(target.value());
-                        with_session(&|s| s.notify_typing());
+                        if typing_on.get_untracked() {
+                            with_session(&|s| s.notify_typing());
+                        }
                     }
                     on:keydown=move |ev| {
                         match ev.key().as_str() {
@@ -2945,6 +2951,15 @@ fn App() -> impl IntoView {
                                     Signal::derive(move || audio_settings.get().auto_gain_control),
                                     move |on| apply_audio_settings(AudioSettings { auto_gain_control: on, ..audio_settings.get_untracked() }),
                                 )}
+                                {audio_option_row(
+                                    lang,
+                                    "join-muted-toggle",
+                                    "join_muted_label",
+                                    true,
+                                    join_muted.into(),
+                                    move |on| set_join_muted.set(on),
+                                )}
+                                <p class="settings-hint">{move || t(lang.get(), "join_muted_hint")}</p>
                             </div>
                             <h4 class="settings-section">{move || t(lang.get(), "settings_video")}</h4>
                             {preset_group(lang, QualitySource::Camera, video_presets, apply_video_presets)}
@@ -2982,6 +2997,15 @@ fn App() -> impl IntoView {
                                     move |on| set_spellcheck_on.set(on),
                                 )}
                                 <p class="settings-hint">{move || t(lang.get(), "spellcheck_hint")}</p>
+                                {audio_option_row(
+                                    lang,
+                                    "typing-toggle",
+                                    "typing_toggle_label",
+                                    true,
+                                    typing_on.into(),
+                                    move |on| set_typing_on.set(on),
+                                )}
+                                <p class="settings-hint">{move || t(lang.get(), "typing_toggle_hint")}</p>
                             </div>
                             <button class="btn btn-primary" style="width: 100%;" on:click=move |_| set_show_audio_settings.set(false)>
                                 {move || t(lang.get(), "qr_close")}
@@ -3598,8 +3622,11 @@ fn voice_chip(lang: ReadSignal<Language>, member: LoungeMemberUi, speaking: Read
                 VideoKind::Screen => Some("🖥️"),
                 VideoKind::None => None,
             }}
-            {(!member.has_media_link).then(|| view! {
+            {(!member.has_media_link && !member.relayed).then(|| view! {
                 <span class="voice-chip-warn" title=move || t(lang.get(), "no_direct_media")>"⚠"</span>
+            })}
+            {member.relayed.then(|| view! {
+                <span class="voice-chip-relayed" title=move || t(lang.get(), "voice_relayed")>"🔀"</span>
             })}
         </span>
     }

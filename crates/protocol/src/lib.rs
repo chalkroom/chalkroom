@@ -16,6 +16,7 @@ pub mod pacing;
 pub mod password;
 pub mod presence;
 pub mod relay_role;
+pub mod relay_voice;
 pub mod relays;
 pub mod room;
 pub mod routing;

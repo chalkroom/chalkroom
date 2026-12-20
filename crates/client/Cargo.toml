@@ -132,6 +132,8 @@ features = [
   "Worker",
   "OfflineAudioContext",
   "AudioBuffer",
+  "AudioBufferSourceNode",
+  "MediaStreamAudioDestinationNode",
   "RequestInit",
   "Headers",
 ]

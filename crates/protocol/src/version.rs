@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// Never change how a plain room's relay topic is derived (`hash_room_topic`): members on
 /// different versions only notice each other (and show the reload banner) on a shared topic.
-pub const PROTOCOL_VERSION: u32 = 16;
+pub const PROTOCOL_VERSION: u32 = 17;
 
 /// Every signal's plaintext is padded to one of a few sizes before the room-key encryption,
 /// so relays can't tell a presence beacon from a handshake by its length: everything that
@@ -103,7 +103,7 @@ mod tests {
 
     /// The wire fingerprint recorded for the current version. When the test below fails,
     /// bump `PROTOCOL_VERSION` and record the new pair here.
-    const RECORDED: (u32, &str) = (16, "4b28339f3efd4e4a1f940509611442b5c5b2ecb2adca5421a012f19c08199a47");
+    const RECORDED: (u32, &str) = (17, "e349e864ae4fbfd5d352476042541f47ae59eeb4b85e5f95181ccda288123e9b");
 
     fn sealed() -> EncryptedPayload {
         EncryptedPayload { nonce: "n".into(), ciphertext: "c".into() }
@@ -202,6 +202,7 @@ mod tests {
                 mic_muted: false,
                 video: VideoKind::Camera,
                 video_ts: 3,
+                relay: true,
             },
             RoomBody::FileOffer {
                 file_id: "f".into(),
@@ -232,7 +233,7 @@ mod tests {
                 ]),
                 next: Some(202),
             },
-            RoomBody::FileRequest { to: "b".into(), file_id: "f".into(), from_chunk: 7 },
+            RoomBody::FileRequest { to: "b".into(), file_id: "f".into(), from_chunk: 7, until_chunk: Some(71) },
             RoomBody::FileCancel { to: Some("b".into()), file_id: "f".into() },
             RoomBody::FileQueued { to: "b".into(), file_id: "f".into(), position: 1 },
             RoomBody::FileLinkSignal {
@@ -379,11 +380,15 @@ mod tests {
         wire.push(format!("{:?} {} {}", &packet[..24], packet.len(), CHUNK_SIZE));
         // Parallel transfers: limits and acknowledgement pace every member applies alike.
         wire.push(format!(
-            "{} {} {} {}",
+            "{} {} {} {} {} {} {} {}",
             transfer::MAX_FILE_CONNECTIONS,
             transfer::SEND_WINDOW_CHUNKS,
             transfer::ACK_EVERY_CHUNKS,
-            transfer::ACK_EVERY_MS
+            transfer::ACK_EVERY_MS,
+            transfer::RANGE_CHUNKS,
+            transfer::MAX_SOURCES,
+            transfer::RANGE_STALL_MS,
+            transfer::MAX_STRIKES
         ));
         // The chat log: what every member keeps and how members compare logs.
         wire.push(format!(
@@ -429,6 +434,24 @@ mod tests {
             crate::room::MIN_TTL_SECS,
             crate::room::MAX_TTL_SECS
         ));
+        // Voice through a mutual member: the packet, its key and its limits.
+        {
+            use crate::relay_voice as rv;
+            let key = rv::voice_key(&[3; 32], &"11".repeat(32));
+            let packet = rv::seal_voice(&key, &"11".repeat(32), &"22".repeat(32), [4; 8], 5, 6, b"frame").unwrap();
+            wire.push(hex::encode(packet));
+            wire.push(format!(
+                "{} {} {} {} {} {} {} {}",
+                rv::VOICE_LABEL,
+                rv::SAMPLE_RATE,
+                rv::BITRATE,
+                rv::MAX_FRAME_BYTES,
+                rv::HEADER_LEN,
+                rv::MAX_SKEW_MS,
+                rv::FORWARD_RATE,
+                rv::FORWARD_BURST
+            ));
+        }
         // Shared folders: what a listing may hold and name.
         wire.push(format!(
             "{} {} {} {} {} {:?} {}",

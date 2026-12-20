@@ -233,6 +233,10 @@ pub enum RoomBody {
         mic_muted: bool,
         video: VideoKind,
         video_ts: u64,
+        /// This member can send and play voice through a mutual member
+        /// (`protocol::relay_voice`), for pairs without a direct link.
+        #[serde(default)]
+        relay: bool,
     },
     /// A file the author shares with the room. Each member who wants it pulls it from
     /// the author over their direct link; files are never relayed. `media`: what an image,
@@ -264,7 +268,9 @@ pub enum RoomBody {
     /// Ask the author (`to`) to send their file over our direct link, from chunk
     /// `from_chunk` on (0 for a new download; the first missing chunk to resume one that
     /// stopped when a link dropped).
-    FileRequest { to: String, file_id: String, from_chunk: u32 },
+    /// `until_chunk`: stop before that chunk (one range of a download fed by several
+    /// holders, `protocol::transfer::Schedule`); `None`: to the end of the file.
+    FileRequest { to: String, file_id: String, from_chunk: u32, until_chunk: Option<u32> },
     /// The author withdraws the offer for everyone (`to: None`), or one side stops a
     /// single transfer (`to: Some(peer)`).
     FileCancel { to: Option<String>, file_id: String },
@@ -408,6 +414,7 @@ impl RoomBody {
             RoomBody::FileOffer { media: Some(media), mime_type, .. } => media.is_valid(mime_type),
             RoomBody::Mirrors { files, .. } => crate::mirror::valid_mirrors(files),
             RoomBody::ServiceStatus { services, .. } => tunnel::valid_services(services),
+            RoomBody::FileRequest { from_chunk, until_chunk: Some(until), .. } => until > from_chunk,
             RoomBody::FolderList { path, .. } => folder::path_segments(path).is_some(),
             RoomBody::FolderPage { path, entries, .. } => {
                 folder::path_segments(path).is_some() && entries.as_ref().is_none_or(|e| folder::valid_page(e))
@@ -584,7 +591,7 @@ mod tests {
 
     #[test]
     fn test_room_body_recipient() {
-        let request = RoomBody::FileRequest { to: "a".into(), file_id: "f".into(), from_chunk: 0 };
+        let request = RoomBody::FileRequest { to: "a".into(), file_id: "f".into(), from_chunk: 0, until_chunk: None };
         assert_eq!(request.recipient(), Some("a"));
         let withdraw = RoomBody::FileCancel { to: None, file_id: "f".into() };
         assert_eq!(withdraw.recipient(), None);
