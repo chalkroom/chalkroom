@@ -9,7 +9,7 @@ This guide covers two hosting options:
 | | GitHub Pages | Cloudflare Workers |
 |---|---|---|
 | Cost | Free | Free for the site; TURN free up to 1,000 GB, then $0.05/GB |
-| Address | `https://<user>.github.io/<repo>/` or a custom domain | `https://chalkroom.<subdomain>.workers.dev` or a custom domain |
+| Address | `https://<user>.github.io/<repo>/` or a custom domain | `https://app.<subdomain>.workers.dev` or a custom domain |
 | TURN for members who can't connect directly | Not included: add your own with `&turn=` in room links | Built in: fresh Cloudflare TURN credentials for every room entry |
 | Setup | ~5 minutes | ~15 minutes |
 
@@ -97,20 +97,20 @@ You need a Cloudflare account (the free plan is enough).
 3. **Add GitHub secrets.** In the repository, open **Settings → Secrets and variables → Actions → New repository secret** and add:
    - `CLOUDFLARE_API_TOKEN`: the deploy token from step 2
    - `CLOUDFLARE_ACCOUNT_ID`: your account ID
-4. **Deploy.** Push to `main`, or open **Actions → Deploy to Cloudflare → Run workflow**. The first deploy creates the Worker `chalkroom`. The site is then at `https://chalkroom.<your-subdomain>.workers.dev`; the address is also shown in the run log and on the Worker's page in the dashboard.
+4. **Deploy.** Push to `main`, or open **Actions → Deploy to Cloudflare → Run workflow**. The first deploy creates the Worker `app`. The site is then at `https://app.<your-subdomain>.workers.dev`; the address is also shown in the run log and on the Worker's page in the dashboard.
 5. **Give the Worker the TURN key.** This is needed once; secrets are kept across deploys. Either:
-   - in the dashboard: **Workers & Pages → chalkroom → Settings → Variables and Secrets → Add**, type **Secret**, names `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`; or
+   - in the dashboard: **Workers & Pages → app → Settings → Variables and Secrets → Add**, type **Secret**, names `TURN_KEY_ID` and `TURN_KEY_API_TOKEN`; or
    - from a terminal (Node.js 22+): `npx wrangler login`, then `npx wrangler secret put TURN_KEY_ID` and `npx wrangler secret put TURN_KEY_API_TOKEN`.
 
 Without the TURN secrets the site still works; it just behaves like GitHub Pages (STUN only).
 
 ### Custom domain (optional)
-If the domain's DNS is on Cloudflare: **Workers & Pages → chalkroom → Settings → Domains & Routes → Add → Custom domain**. Cloudflare creates the DNS record and the HTTPS certificate.
+If the domain's DNS is on Cloudflare: **Workers & Pages → app → Settings → Domains & Routes → Add → Custom domain**. Cloudflare creates the DNS record and the HTTPS certificate.
 
 ### Check it works
 1. **The endpoint.** Run (the header imitates the app's own request):
    ```bash
-   curl -H "Sec-Fetch-Site: same-origin" https://chalkroom.<your-subdomain>.workers.dev/ice-servers
+   curl -H "Sec-Fetch-Site: same-origin" https://app.<your-subdomain>.workers.dev/ice-servers
    ```
    - JSON with an `iceServers` list containing `turn:turn.cloudflare.com…` URLs, a `username` and a `credential`: working.
    - `TURN not configured` (404): step 5 is missing.

@@ -324,7 +324,7 @@ One-time setup:
 3. In the GitHub repository, add the secrets `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. From then on, `.github/workflows/cloudflare.yml` deploys on every push to `main`; without these secrets it skips the deploy. If you use Cloudflare only, disable the GitHub Pages workflow in the **Actions** tab.
 4. After the first deploy, give the Worker the TURN key (once; it is kept across deploys): `npx wrangler secret put TURN_KEY_ID` and `npx wrangler secret put TURN_KEY_API_TOKEN`, or add both under the Worker's **Settings → Variables and Secrets**.
 
-The site is then at `https://chalkroom.<your-subdomain>.workers.dev` (or a custom domain). Without the TURN secrets the site still works, just without TURN.
+The site is then at `https://app.<your-subdomain>.workers.dev` (or a custom domain). Without the TURN secrets the site still works, just without TURN.
 
 To deploy from your machine instead: `npx wrangler login`, then `make deploy-cloudflare`. Wrangler 4 needs Node.js 22 or newer.
 
